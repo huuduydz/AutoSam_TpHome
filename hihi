@@ -10,5 +10,5 @@ _G.skill = {"M1", "Z", "X", "C","V","B","E"}
 _G.BossEarlyJoinSec = 15
 _G.HopSpeed = 0.1
 _G.MaxHopServers = 1000 
-_G.MinServersToFarm = 1000
+_G.MinServersToFarm = 800
 loadstring(game:HttpGet("https://raw.githubusercontent.com/NTTTTTTTT/upload/refs/heads/main/content/2ce3dd2c61b04a549e57161be462fe6c_obf.lua",true))()
