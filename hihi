@@ -7,8 +7,8 @@ _G.WhiteScreen = false
 _G.boss = {"Sea King", "Hydra"}
 _G.tool = {"Sword", "Fruit","Melee"}
 _G.skill = {"M1", "Z", "X", "C","V","B","E"}
-_G.BossEarlyJoinSec = 40
+_G.BossEarlyJoinSec = 60
 _G.HopSpeed = 0.01
 _G.MaxHopServers = 1000 
-_G.MinServersToFarm = 750
+_G.MinServersToFarm = 650
 loadstring(game:HttpGet("https://raw.githubusercontent.com/NTTTTTTTT/upload/refs/heads/main/content/2ce3dd2c61b04a549e57161be462fe6c_obf.lua",true))()
