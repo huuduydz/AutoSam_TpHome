@@ -1,0 +1,10 @@
+--// Config
+_G.webhook_url = ""
+_G.Tool  = {"Melee", "Sword", "Fruit"} -- hoặc "Melee Sword Fruit"
+_G.Fruit = {"Z", "X", "C", "V", "B", "E"} -- hoặc "z x c v b e"
+_G.Melee = {"Z", "X", "C", "V", "B", "E"} -- đặt {} hoặc false để chỉ đánh M1
+_G.Sword = {"Z", "X", "C", "V", "B", "E"}
+_G.distance_stud = 10
+_G.WaitBeforeSpawn = 60
+_G.WaitAfterSpawn = 60
+
