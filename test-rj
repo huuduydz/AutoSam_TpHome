@@ -217,9 +217,9 @@ AUTO_INJECT_SCRIPTS = {
         "desc": "Script Hop Server Setsail"
     },
     "3": {
-        "name": "Main_KingLegacy",
-        "url": "https://raw.githubusercontent.com/huuduydz/AutoSam_TpHome/refs/heads/main/king_legacy.lua",  # <-- [3] THAY LINK SCRIPT MAIN_KINGLEGACY TẠI ĐÂY
-        "desc": "Script Main KingLegacy Farm"
+        "name": "HOP_TEAR",
+        "url": "https://raw.githubusercontent.com/huuduydz/AutoSam_TpHome/refs/heads/main/tear",  # <-- [3] THAY LINK SCRIPT TEAR_KINGLEGACY TẠI ĐÂY
+        "desc": "Script HOP TEAR KingLegacy Farm"
     },
 }
 SELECTED_SCRIPT_KEY = "1"  # Mặc định chọn script số 1: Hop Fin_Tail
