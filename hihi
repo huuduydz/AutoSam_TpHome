@@ -12,7 +12,7 @@ _G.BossEarlyJoinSec = 200
 _G.HopSpeed = 0.1
 _G.MaxHopServers = 1000 
 _G.MinServersToFarm = 300
-_G.BurstHopInterval= 0.5
+_G.BurstHopInterval= 0.25
 _G.PostBossChestDelay = 4
 _G.ChestTouchTime = 1
 loadstring(game:HttpGet("https://raw.githubusercontent.com/NTTTTTTTT/upload/refs/heads/main/content/80fd97d80cf84b9eb3d76d2b9158ef11_obf.lua",true))()
