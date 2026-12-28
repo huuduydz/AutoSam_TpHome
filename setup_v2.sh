@@ -2,16 +2,40 @@
 _hudy_setup() {
     local URL="https://raw.githubusercontent.com/huuduydz/AutoSam_TpHome/main/rj_v2"
     local DST="$HOME/hudy.py"
-    local BIN="${PREFIX:-/usr}/bin/hudy"
+    local PFX="${PREFIX:-/data/data/com.termux/files/usr}"
+    local BIN="$PFX/bin/hudy"
 
     echo "[*] HuDy Rejoin Setup..."
 
     if ! command -v python >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1; then
-        pkg update -y && pkg install -y python curl || return 1
-    fi
+        export DEBIAN_FRONTEND=noninteractive
 
-    if ! python -c "import requests" >/dev/null 2>&1; then
-        pip install --no-cache-dir -q requests >/dev/null 2>&1 || true
+        # Kill các tiến trình apt/dpkg bị treo ngầm bằng /proc thuần (không cần pkill)
+        local p pid cmd
+        for p in /proc/[0-9]*; do
+            pid="${p#/proc/}"
+            [ "$pid" = "$$" ] || [ "$pid" = "$PPID" ] && continue
+            cmd=$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null)
+            case "$cmd" in
+                apt\ *|*/apt\ *|apt-get\ *|*/apt-get\ *|dpkg\ *|*/dpkg\ *)
+                    kill -9 "$pid" 2>/dev/null || true ;;
+            esac
+        done
+
+        # Xóa sạch lock ở đúng cả 2 vị trí của Termux
+        rm -f \
+            "$PFX/var/lib/dpkg/lock-frontend" \
+            "$PFX/var/lib/dpkg/lock" \
+            "$PFX/var/cache/apt/archives/lock" \
+            "/data/data/com.termux/cache/apt/archives/lock" 2>/dev/null || true
+
+        dpkg --configure -a --force-confdef --force-confnew >/dev/null 2>&1 || true
+
+        apt-get update -y && \
+        apt-get install -y --no-install-recommends \
+            -o Dpkg::Options::="--force-confdef" \
+            -o Dpkg::Options::="--force-confnew" \
+            python curl || return 1
     fi
 
     echo "[*] Đang tải bản mới nhất..."
@@ -20,7 +44,6 @@ _hudy_setup() {
         return 1
     }
 
-    # Tạo lệnh tắt 'hudy' để lần sau gõ 1 chữ là chạy
     if [ -w "$(dirname "$BIN")" ]; then
         cat > "$BIN" <<EOF
 #!/usr/bin/env bash
