@@ -1591,6 +1591,98 @@ def select_package_menu():
 # =====================================================================
 # INJECT SCRIPT UNIVERSAL (REJOIN & HEARTBEAT)
 # =====================================================================
+def _find_autoexec_dirs():
+    """
+    Tìm nhanh toàn bộ thư mục autoexec của các executor (Delta/DeltaQT/Codex/Fluxus/Arceus/Hydrogen...)
+    KHÔNG quét sâu vào /sdcard/Android/data/*/cache gây timeout 15s.
+    Hỗ trợ cả su -c lẫn su -mm -c (Android 11-14 Scoped Storage).
+    """
+    pkg_bases = []
+    for item in (selected_packages or []):
+        pkg = item.get('pkg')
+        if pkg:
+            pkg_bases.extend([
+                f"/sdcard/Android/data/{pkg}/files",
+                f"/sdcard/Android/media/{pkg}",
+                f"/data/media/0/Android/data/{pkg}/files",
+                f"/data/media/0/Android/media/{pkg}",
+                f"/data/data/{pkg}/files",
+            ])
+
+    # Quét /sdcard tầng nông (bỏ nhánh /sdcard/Android để tránh hàng chục ngàn thư mục cache)
+    # + chỉ quét đúng thư mục files/media của các package đã chọn
+    pkg_arg = " ".join(f'"{p}"' for p in pkg_bases)
+    find_sh = (
+        'if [ -d "/sdcard" ]; then '
+        'find "/sdcard" -maxdepth 3 -path "/sdcard/Android" -prune -o -type d -iname "*autoexec*" -print 2>/dev/null; '
+        'fi; '
+        f'for b in {pkg_arg}; do '
+        'if [ -d "$b" ]; then find "$b" -maxdepth 4 -type d -iname "*autoexec*" 2>/dev/null; fi; '
+        'done; true'
+    )
+
+    dirs = []
+    seen = set()
+    for su_argv in (["su", "-c", find_sh], ["su", "-mm", "-c", find_sh]):
+        try:
+            proc = subprocess.run(
+                su_argv,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=8
+            )
+            for line in (proc.stdout or "").splitlines():
+                d = line.strip().rstrip("/")
+                if d and d not in seen:
+                    seen.add(d)
+                    dirs.append(d)
+            if dirs:
+                break
+        except Exception:
+            pass
+    return dirs
+
+def _inject_lua_to_autoexec(filename, lua_code, delete_pattern=None):
+    """Ghi file Lua vào toàn bộ thư mục autoexec tìm thấy, trả về số thư mục inject thành công."""
+    dirs = _find_autoexec_dirs()
+    if not dirs:
+        return 0, []
+
+    temp_lua = f"/data/local/tmp/{filename}"
+    if not write_file_safe(temp_lua, lua_code):
+        return 0, []
+
+    copy_cmds = []
+    for d in dirs:
+        if delete_pattern:
+            copy_cmds.append(f'rm -f "{d}"/{delete_pattern} 2>/dev/null')
+        dst = f"{d}/{filename}"
+        copy_cmds.append(f'if cp "{temp_lua}" "{dst}" 2>/dev/null; then chmod 777 "{dst}" 2>/dev/null; echo "OK:{dst}"; fi')
+    copy_cmds.append(f'rm -f "{temp_lua}" 2>/dev/null; true')
+    batch_sh = "; ".join(copy_cmds)
+
+    injected = []
+    for su_argv in (["su", "-c", batch_sh], ["su", "-mm", "-c", batch_sh]):
+        try:
+            proc = subprocess.run(
+                su_argv,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=10
+            )
+            for line in (proc.stdout or "").splitlines():
+                if line.startswith("OK:"):
+                    injected.append(line[3:].strip())
+            if injected:
+                break
+        except Exception:
+            pass
+    return len(injected), injected
+
 def inject_universal_lua():
     lua_code = """-- [HuDy Rejoin Universal Heartbeat Monitor]
 task.spawn(function()
@@ -1634,19 +1726,8 @@ task.spawn(function()
         end
     end)
 end)"""
-    _run_root_capture("find /sdcard/ /data/media/0/Android/ -maxdepth 6 -type f -name '*checkhudyhub.lua' -delete 2>/dev/null; true", timeout=10)
-    temp_lua = "/data/local/tmp/universal_checkhudyhub.lua"
-    write_file_safe(temp_lua, lua_code)
-    # Quét đầy đủ autoexec (dùng _run_root_capture truyền trực tiếp argv su -c, không lỗi ngoặc đơn lồng nhau)
-    pkg_data_dirs = " ".join(f'\"/data/data/{item["pkg"]}\"' for item in (selected_packages or []) if item.get('pkg'))
-    inject_sh = (
-        f'for base in "/sdcard" "/data/media/0/Android/data" "/data/media/0/Android/media" {pkg_data_dirs}; do '
-        f'[ -d "$base" ] && find "$base" -maxdepth 6 -type d -iname "*autoexec*" 2>/dev/null; done | sort -u | '
-        f'while IFS= read -r dir; do '
-        f'[ -d "$dir" ] && cp "{temp_lua}" "$dir/universal_checkhudyhub.lua" && chmod 777 "$dir/universal_checkhudyhub.lua"; '
-        f'done; rm -f "{temp_lua}" 2>/dev/null; true'
-    )
-    _run_root_capture(inject_sh, timeout=15)
+    cnt, _ = _inject_lua_to_autoexec("universal_checkhudyhub.lua", lua_code, delete_pattern="*checkhudyhub.lua")
+    return cnt
 
 # =====================================================================
 
@@ -1667,7 +1748,10 @@ def inject_user_script():
         is_direct_code = CUSTOM_SCRIPT_IS_CODE
 
     if not script_content_raw or SELECTED_SCRIPT_KEY == "0":
-        safe_root("su -c 'find /sdcard/ -maxdepth 5 -type f -name \"*user_autoinject.lua\" -delete 2>/dev/null'")
+        dirs = _find_autoexec_dirs()
+        if dirs:
+            rm_sh = "; ".join(f'rm -f "{d}"/*user_autoinject.lua 2>/dev/null' for d in dirs) + "; true"
+            _run_root_capture(rm_sh, timeout=6)
         print(f"{Y}[*] Đã xóa sạch user_autoinject.lua trong autoexec (Chế độ: Tắt).{RESET}")
         return
 
@@ -1677,7 +1761,7 @@ def inject_user_script():
         indented = "\n".join("        " + ln for ln in script_content_raw.splitlines())
         lua_code = f"""-- [HuDy Custom Code: {script_name}]
 task.spawn(function()
-    repeat task.wait() until game:IsLoaded() and game:GetService("Players").LocalPlayer
+    repeat task.wait(1) until game:IsLoaded() and game:GetService("Players").LocalPlayer
     task.wait(2)
     pcall(function()
 {indented}
@@ -1686,28 +1770,29 @@ end)"""
     else:
         lua_code = f"""-- [HuDy Auto Inject: {script_name}]
 task.spawn(function()
-    repeat task.wait() until game:IsLoaded() and game:GetService("Players").LocalPlayer
+    repeat task.wait(1) until game:IsLoaded() and game:GetService("Players").LocalPlayer
     task.wait(2)
-    pcall(function()
-        loadstring(game:HttpGet("{script_content_raw}", true))()
-    end)
+    for attempt = 1, 3 do
+        local ok = pcall(function()
+            local src = game:HttpGet("{script_content_raw}", true)
+            if src and #src > 10 then
+                local fn = loadstring(src)
+                if fn then fn() end
+            else
+                error("empty")
+            end
+        end)
+        if ok then break end
+        task.wait(4)
+    end
 end)"""
 
-    _run_root_capture("find /sdcard/ /data/media/0/Android/ -maxdepth 6 -type f -name '*user_autoinject.lua' -delete 2>/dev/null; true", timeout=10)
-    temp_lua = "/data/local/tmp/user_autoinject.lua"
-    write_file_safe(temp_lua, lua_code)
-
-    pkg_data_dirs = " ".join(f'\"/data/data/{item["pkg"]}\"' for item in (selected_packages or []) if item.get('pkg'))
-    inject_sh = (
-        f'for base in "/sdcard" "/data/media/0/Android/data" "/data/media/0/Android/media" {pkg_data_dirs}; do '
-        f'[ -d "$base" ] && find "$base" -maxdepth 6 -type d -iname "*autoexec*" 2>/dev/null; done | sort -u | '
-        f'while IFS= read -r dir; do '
-        f'[ -d "$dir" ] && cp "{temp_lua}" "$dir/user_autoinject.lua" && chmod 777 "$dir/user_autoinject.lua"; '
-        f'done; rm -f "{temp_lua}" 2>/dev/null; true'
-    )
-    _run_root_capture(inject_sh, timeout=15)
+    cnt, paths = _inject_lua_to_autoexec("user_autoinject.lua", lua_code, delete_pattern="*user_autoinject.lua")
     inject_type = "Code trực tiếp" if is_direct_code else "URL"
-    print(f"{G}[✓] Đã inject '{script_name}' ({inject_type}) -> user_autoinject.lua!{RESET}")
+    if cnt > 0:
+        print(f"{G}[✓] Đã inject '{script_name}' ({inject_type}) vào {cnt} thư mục autoexec!{RESET}")
+    else:
+        print(f"{R}[!] Không tìm thấy thư mục autoexec nào (hãy mở Delta ít nhất 1 lần hoặc kiểm tra quyền Root).{RESET}")
 
 # =====================================================================
 # HEARTBEAT & ACCOUNT DISCOVERY (ĐÃ SỬA TÌM ĐÚNG FILE)
