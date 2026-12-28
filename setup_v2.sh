@@ -7,7 +7,12 @@ _hudy_setup() {
     echo "[*] HuDy Rejoin Setup..."
 
     if ! command -v python >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1; then
-        pkg update -y && pkg install -y python curl || return 1
+        export DEBIAN_FRONTEND=noninteractive
+        apt-get update -y && \
+        apt-get install -y \
+            -o Dpkg::Options::="--force-confdef" \
+            -o Dpkg::Options::="--force-confnew" \
+            python curl || return 1
     fi
 
     if ! python -c "import requests" >/dev/null 2>&1; then
@@ -20,7 +25,6 @@ _hudy_setup() {
         return 1
     }
 
-    # Tạo lệnh tắt 'hudy' để lần sau gõ 1 chữ là chạy
     if [ -w "$(dirname "$BIN")" ]; then
         cat > "$BIN" <<EOF
 #!/usr/bin/env bash
