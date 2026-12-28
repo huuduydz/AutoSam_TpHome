@@ -1,4 +1,4 @@
-import os, time, subprocess, re, sys, builtins, sqlite3, tempfile, threading, json, base64, io, random, hashlib, uuid
+import os, time, subprocess, re, sys, builtins, sqlite3, tempfile, threading, json, base64, io, random, hashlib, uuid, unicodedata
 from collections import deque
 import urllib.request, urllib.error
 from datetime import datetime
@@ -128,7 +128,8 @@ def clear_screen():
         except:
             pass
     try:
-        sys.stdout.write('\033[H\033[2J')
+        # 3J xóa sạch scrollback (hết lỗi chồng khung cũ) + 2J xóa viewport + H đưa con trỏ về góc trên trái
+        sys.stdout.write('\033[3J\033[2J\033[H')
         sys.stdout.flush()
     except:
         pass
@@ -897,38 +898,94 @@ def build_roblox_launch_uri(pkg=None, auth_ticket=None):
 
 import shutil
 
+def get_terminal_size_safe():
+    """Trả về (cols, rows) an toàn trên cả Termux đứng & ngang."""
+    try:
+        cols, rows = shutil.get_terminal_size(fallback=(72, 24))
+        return max(54, min(cols - 1, 160)), max(16, rows)
+    except:
+        return 68, 24
+
 def get_terminal_width():
     """Tự động phát hiện độ rộng terminal, mở rộng đầy khung hình cho cả Màn hình Đứng và Ngang."""
-    try:
-        cols, _ = shutil.get_terminal_size(fallback=(72, 24))
-        # Cho phép mở rộng đầy đủ theo độ rộng màn hình (tối đa 160 ký tự trên màn hình ngang)
-        return max(54, min(cols - 1, 160))
-    except:
-        return 68
+    cols, _ = get_terminal_size_safe()
+    return cols
+
+def _char_display_width(ch):
+    """Độ rộng thực tế (0, 1 hoặc 2 cột) của 1 ký tự Unicode trong terminal."""
+    cat = unicodedata.category(ch)
+    if cat in ('Mn', 'Me', 'Cf'):
+        return 0
+    if unicodedata.east_asian_width(ch) in ('W', 'F'):
+        return 2
+    return 1
 
 def visible_len(s):
-    """Tính độ dài hiển thị thực tế của chuỗi, bỏ qua các mã màu ANSI."""
-    return len(re.sub(r'\033\[[0-9;]*[a-zA-Z]', '', str(s)))
+    """Tính độ dài hiển thị thực tế của chuỗi (bỏ ANSI, tính đúng emoji/combining)."""
+    clean = re.sub(r'\033\[[0-9;]*[a-zA-Z]', '', str(s))
+    return sum(_char_display_width(ch) for ch in clean)
+
+def _truncate_display(text, max_w):
+    """Cắt chuỗi thuần theo đúng số cột hiển thị."""
+    if max_w <= 0:
+        return ""
+    out = []
+    w = 0
+    for ch in text:
+        cw = _char_display_width(ch)
+        if w + cw > max_w:
+            break
+        out.append(ch)
+        w += cw
+    return "".join(out)
 
 def fit_ansi(s, width):
-    """Căn lề chuỗi có chứa mã màu ANSI với độ rộng width chính xác tuyệt đối."""
-    vlen = visible_len(s)
+    """Căn lề chuỗi có chứa mã màu ANSI với độ rộng width chính xác tuyệt đối, không vỡ khung."""
+    s_str = str(s)
+    vlen = visible_len(s_str)
     if vlen > width:
-        clean = re.sub(r'\033\[[0-9;]*[a-zA-Z]', '', str(s))
-        return clean[:max(0, width - 3)] + "..."
-    return str(s) + (" " * (width - vlen))
+        clean = re.sub(r'\033\[[0-9;]*[a-zA-Z]', '', s_str)
+        if width <= 3:
+            cut = _truncate_display(clean, width)
+        else:
+            cut = _truncate_display(clean, width - 3) + "..."
+        pad = max(0, width - visible_len(cut))
+        return cut + (" " * pad) + RESET
+    return s_str + (" " * (width - vlen))
 
-def print_banner():
-    term_w = get_terminal_width()
+def _build_banner_lines(compact=False):
+    """Tạo danh sách dòng banner sắc nét, tự co gọn cho Dashboard/màn hình thấp để không tràn & chồng khung."""
+    term_w, term_h = get_terminal_size_safe()
     inner_w = term_w - 2
 
-    # Logo HuDy 6 tầng chuyển sắc Cyberpunk Sunset Neon Gradient cực đẹp
-    T1 = '\033[38;5;51m'   # Tầng 1: Diamond Cyan (Xanh ngọc sáng chói)
-    T2 = '\033[38;5;45m'   # Tầng 2: Deep Ice Blue (Xanh băng sâu lắng)
-    T3 = '\033[38;5;141m'  # Tầng 3: Neon Amethyst (Tím thạch anh rực rỡ)
-    T4 = '\033[38;5;177m'  # Tầng 4: Orchid Magenta (Hồng ánh tím quý phái)
-    T5 = '\033[38;5;206m'  # Tầng 5: Hot Neon Pink (Hồng neon đậm đà)
-    T6 = '\033[38;5;220m'  # Tầng 6: Sunset Neon Gold (Vàng hoàng hôn rực rỡ)
+    T1 = '\033[38;5;51m'   # Diamond Cyan
+    T2 = '\033[38;5;45m'   # Deep Ice Blue
+    T3 = '\033[38;5;141m'  # Neon Amethyst
+    T4 = '\033[38;5;177m'  # Orchid Magenta
+    T5 = '\033[38;5;206m'  # Hot Neon Pink
+    T6 = '\033[38;5;220m'  # Sunset Neon Gold
+
+    lines = []
+    if compact or term_h < 20:
+        # Thanh Cyber Header 3 dòng siêu gọn cho Live Dashboard -> không bao giờ tràn màn hình ngang
+        if inner_w >= 80:
+            hdr = (
+                f" {BOLD}{T1}HUDY{T3} REJOIN{RESET} {T5}[NO KEY]{RESET}"
+                f" {C_GRAY_DARK}│{RESET} {C_MINT}● Anti-Hang 24/7{RESET}"
+                f" {C_GRAY_DARK}│{RESET} {C_ICE}Multi-Acc{RESET}"
+                f" {C_GRAY_DARK}│{RESET} {T6}Auto-Inject{RESET}"
+                f" {C_GRAY_DARK}│{RESET} {T3}CaptchaV2{RESET}"
+            )
+        else:
+            hdr = (
+                f" {BOLD}{T1}HUDY REJOIN{RESET} {T5}[NO KEY]{RESET}"
+                f" {C_GRAY_DARK}│{RESET} {C_MINT}● 24/7{RESET}"
+                f" {C_GRAY_DARK}│{RESET} {C_ICE}Multi-Acc{RESET}"
+            )
+        lines.append(f"{T2}╭{'─' * inner_w}╮{RESET}")
+        lines.append(f"{T2}│{RESET}{fit_ansi(hdr, inner_w)}{T2}│{RESET}")
+        lines.append(f"{T2}╰{'─' * inner_w}╯{RESET}")
+        return lines
 
     logo_6 = [
         f"{T1}  ██╗  ██╗  ██╗   ██╗  ██████╗   ██╗   ██╗{RESET}",
@@ -939,27 +996,23 @@ def print_banner():
         f"{T6}  ╚═╝  ╚═╝   ╚═════╝   ╚═════╝      ╚═╝   {RESET}"
     ]
 
-    if term_w >= 85:
-        # Chế độ xoay ngang (Landscape): Khung thẻ Cyber Card 6 tầng đối xứng 1-1 với Logo
-        inner_badge_w = min(54, term_w - 44 - 4)
-        
+    if term_w >= 86:
+        inner_badge_w = max(42, min(56, term_w - 48))
         b_l1 = f" {BOLD}{T1}HUDY REJOIN AUTOMATION{RESET}  {T5}[NO KEY EDITION]{RESET}"
-        b_l2 = f" {C_GRAY_LIGHT}Tác Giả:{RESET} {C_MINT}HuDy{RESET}   │ {C_GRAY_LIGHT}Anti-Hang:{RESET} {C_MINT}BẬT 24/7{RESET}"
-        b_l3 = f" {C_GRAY_LIGHT}Chế Độ:{RESET}  {C_ICE}Multi-Acc{RESET} │ {C_GRAY_LIGHT}CaptchaV2:{RESET} {T6}Đa Ngôn Ngữ{RESET}"
+        b_l2 = f" {C_GRAY_LIGHT}Tác Giả:{RESET} {C_MINT}HuDy{RESET}   {C_GRAY_DARK}│{RESET} {C_GRAY_LIGHT}Anti-Hang:{RESET} {C_MINT}BẬT 24/7{RESET}"
+        b_l3 = f" {C_GRAY_LIGHT}Chế Độ:{RESET}  {C_ICE}Multi-Acc{RESET} {C_GRAY_DARK}│{RESET} {C_GRAY_LIGHT}CaptchaV2:{RESET} {T6}Đa Ngôn Ngữ{RESET}"
 
         side_badge = [
-            f"{T2}╭" + "─" * (inner_badge_w) + f"╮{RESET}",
-            f"{T2}│{RESET}" + fit_ansi(b_l1, inner_badge_w) + f"{T2}│{RESET}",
-            f"{T3}├" + "─" * (inner_badge_w) + f"┤{RESET}",
-            f"{T4}│{RESET}" + fit_ansi(b_l2, inner_badge_w) + f"{T4}│{RESET}",
-            f"{T5}│{RESET}" + fit_ansi(b_l3, inner_badge_w) + f"{T5}│{RESET}",
-            f"{T6}╰" + "─" * (inner_badge_w) + f"╯{RESET}"
+            f"{T2}╭{'─' * inner_badge_w}╮{RESET}",
+            f"{T2}│{RESET}{fit_ansi(b_l1, inner_badge_w)}{T2}│{RESET}",
+            f"{T3}├{'─' * inner_badge_w}┤{RESET}",
+            f"{T4}│{RESET}{fit_ansi(b_l2, inner_badge_w)}{T4}│{RESET}",
+            f"{T5}│{RESET}{fit_ansi(b_l3, inner_badge_w)}{T5}│{RESET}",
+            f"{T6}╰{'─' * inner_badge_w}╯{RESET}"
         ]
-        print()
         for i in range(6):
-            print(f"{logo_6[i]}    {side_badge[i]}")
+            lines.append(f"{logo_6[i]}  {side_badge[i]}")
     else:
-        # Chế độ đứng (Portrait): 6 tầng nhãn thông tin xếp gọn gàng bên phải
         badge_lines = [
             f" {BOLD}{T1}HUDY REJOIN [NO KEY]{RESET}",
             f" {T3}Core High-Speed{RESET}",
@@ -968,28 +1021,48 @@ def print_banner():
             f" {T5}Auto-Bypass: 24/7{RESET}",
             f" {T6}Captcha V2: Đa Ngôn Ngữ{RESET}",
         ]
-        print()
         for i in range(6):
-            print(f"{logo_6[i]}  {badge_lines[i]}")
+            lines.append(f"{logo_6[i]} {badge_lines[i]}")
 
-    # Thanh Sub-bar bên dưới Logo
-    if inner_w >= 85:
-        sub = f" {BOLD}{WHITE}HuDy Automation Core{RESET} {C_GRAY_DARK}•{RESET} {C_MINT}Anti-Hang{RESET} {C_GRAY_DARK}•{RESET} {T6}Auto-Bypass{RESET} {C_GRAY_DARK}•{RESET} {T1}Auto-Inject{RESET} {C_GRAY_DARK}•{RESET} {T3}Multi-Lang CaptchaV2{RESET} {C_GRAY_DARK}•{RESET} {T5}VIP Server{RESET}"
-    elif inner_w >= 68:
-        sub = f" {BOLD}{WHITE}HuDy Automation Core{RESET} {C_GRAY_DARK}•{RESET} {C_MINT}Anti-Hang{RESET} {C_GRAY_DARK}•{RESET} {T6}Auto-Bypass{RESET} {C_GRAY_DARK}•{RESET} {T1}Auto-Inject{RESET} {C_GRAY_DARK}•{RESET} {T3}CaptchaV2{RESET}"
-    else:
-        sub = f" {BOLD}{WHITE}HuDy Core{RESET} {C_GRAY_DARK}•{RESET} {C_MINT}Anti-Hang{RESET} {C_GRAY_DARK}•{RESET} {T6}Bypass{RESET} {C_GRAY_DARK}•{RESET} {T1}Auto-Inject{RESET}"
+    # Chỉ hiện thanh sub-bar khi chiều cao màn hình dư dả (>= 27 dòng), màn hình thấp bỏ để tránh cuộn chồng
+    if term_h >= 27:
+        if inner_w >= 85:
+            sub = f" {BOLD}{WHITE}HuDy Core{RESET} {C_GRAY_DARK}•{RESET} {C_MINT}Anti-Hang{RESET} {C_GRAY_DARK}•{RESET} {T6}Auto-Bypass{RESET} {C_GRAY_DARK}•{RESET} {T1}Auto-Inject{RESET} {C_GRAY_DARK}•{RESET} {T3}CaptchaV2{RESET} {C_GRAY_DARK}•{RESET} {T5}VIP Server{RESET}"
+        else:
+            sub = f" {BOLD}{WHITE}HuDy Core{RESET} {C_GRAY_DARK}•{RESET} {C_MINT}Anti-Hang{RESET} {C_GRAY_DARK}•{RESET} {T6}Bypass{RESET} {C_GRAY_DARK}•{RESET} {T1}Auto-Inject{RESET}"
+        lines.append(f"{T2}╭{'─' * inner_w}╮{RESET}")
+        lines.append(f"{T2}│{RESET}{fit_ansi(sub, inner_w)}{T2}│{RESET}")
+        lines.append(f"{T2}╰{'─' * inner_w}╯{RESET}")
+    return lines
 
-    print(f"{T2}╭{'─' * inner_w}╮{RESET}")
-    print(f"{T2}│{RESET}{fit_ansi(sub, inner_w)}{T2}│{RESET}")
-    print(f"{T2}╰{'─' * inner_w}╯{RESET}")
+def print_banner(compact=False):
+    for ln in _build_banner_lines(compact=compact):
+        print(ln)
+
+def _render_screen_atomic(lines):
+    """Xóa sạch viewport + scrollback và vẽ toàn bộ khung hình trong 1 lần write duy nhất (không nhấp nháy, không chồng)."""
+    fix_tty()
+    if os.name == 'nt':
+        clear_screen()
+        sys.stdout.write("\n".join(lines) + "\n")
+        sys.stdout.flush()
+        return
+    frame = "\033[3J\033[2J\033[H" + "\r\n".join(lines) + "\r\n"
+    try:
+        sys.stdout.write(frame)
+        sys.stdout.flush()
+    except Exception:
+        for ln in lines:
+            print(ln)
 
 
 def print_dashboard(states):
-    clear_screen()
-    print_banner()
-    term_w = get_terminal_width()
+    term_w, term_h = get_terminal_size_safe()
     inner_w = term_w - 2
+    buf = []
+
+    # Dùng header gọn 3 dòng để toàn bộ Dashboard nằm lọt trong 1 màn hình, không cuộn chồng
+    buf.extend(_build_banner_lines(compact=True))
 
     cpu_str = get_cpu_usage()
     ram_str = get_memory_usage()
@@ -997,95 +1070,108 @@ def print_dashboard(states):
     pid_display = target_place_id if target_place_id else "Sảnh (0)"
     restart_display = f"{kill_all_time}m" if kill_all_time > 0 else "Tắt"
     v2_display = "Bật" if AUTO_SOLVE_CAPTCHA_V2 == "Enable" else "Tắt"
-    join_display = "Bật (VIP)" if JOIN_SERVER_MODE == "Enable" else "Tắt"
+    join_display = "VIP" if JOIN_SERVER_MODE == "Enable" else "Tắt"
     v2_col = C_MINT if v2_display == 'Bật' else R
     join_col = C_VIOLET if join_display != 'Tắt' else C_GRAY_LIGHT
 
-    # 1. Khung Thông Số Hệ Thống & Cấu Hình (Căn lề lưới đối xứng hoàn hảo 100%)
-    title_box = " ⚙️ THÔNG SỐ HỆ THỐNG & CẤU HÌNH "
+    # 1. Khung Thông Số Hệ Thống & Cấu Hình (căn cột chính xác từng ký tự, không emoji rộng gây gãy viền)
+    title_box = " ◈ THÔNG SỐ HỆ THỐNG & CẤU HÌNH "
     dashes_top = max(2, inner_w - visible_len(title_box) - 1)
-    print(f"{C_CYAN_DEEP}╭─{title_box}{'─' * dashes_top}╮{RESET}")
+    buf.append(f"{C_CYAN_DEEP}╭─{title_box}{'─' * dashes_top}╮{RESET}")
 
-    if inner_w >= 75:
-        # Bố trí 4 cột đều nhau tuyệt đối trên màn hình ngang
-        w_c1 = (inner_w - 7) // 4
-        w_c2 = (inner_w - 7) // 4
-        w_c3 = (inner_w - 7) // 4
-        w_c4 = inner_w - 7 - (w_c1 + w_c2 + w_c3)
+    if inner_w >= 76:
+        # 4 cột đều nhau (3 dấu ' │ ' = 9 ký tự -> còn inner_w - 9)
+        avail = inner_w - 9
+        w1 = avail // 4
+        w2 = avail // 4
+        w3 = avail // 4
+        w4 = avail - w1 - w2 - w3
 
-        c1_1 = f" CPU: {C_MINT}{cpu_str}{RESET}"
-        c1_2 = f" RAM: {C_ICE}{ram_str}{RESET}"
-        c1_3 = f" Place: {C_GOLD}{pid_display}{RESET}"
-        c1_4 = f" CaptV2: {v2_col}{v2_display}{RESET}"
-
-        c2_1 = f" Restart: {Y}{restart_display}{RESET}"
-        c2_2 = f" Cookie: {C_MINT}{CHECK_ACC_TIME_BLOCKED}s{RESET}"
-        c2_3 = f" JoinSv: {join_col}{join_display}{RESET}"
-        c2_4 = f" Script: {C_HOT_PINK}{cur_sc_name}{RESET}"
-
-        row1 = f" {fit_ansi(c1_1, w_c1 - 1)}│ {fit_ansi(c1_2, w_c2 - 1)}│ {fit_ansi(c1_3, w_c3 - 1)}│ {fit_ansi(c1_4, w_c4 - 1)}"
-        row2 = f" {fit_ansi(c2_1, w_c1 - 1)}│ {fit_ansi(c2_2, w_c2 - 1)}│ {fit_ansi(c2_3, w_c3 - 1)}│ {fit_ansi(c2_4, w_c4 - 1)}"
-
-        print(f"{C_CYAN_DEEP}│{RESET}{fit_ansi(row1, inner_w)}{C_CYAN_DEEP}│{RESET}")
-        print(f"{C_CYAN_DEEP}│{RESET}{fit_ansi(row2, inner_w)}{C_CYAN_DEEP}│{RESET}")
+        r1 = (
+            f" {fit_ansi(f'CPU: {C_MINT}{cpu_str}{RESET}', w1 - 1)}"
+            f" {C_GRAY_DARK}│{RESET} {fit_ansi(f'RAM: {C_ICE}{ram_str}{RESET}', w2)}"
+            f" {C_GRAY_DARK}│{RESET} {fit_ansi(f'Place: {C_GOLD}{pid_display}{RESET}', w3)}"
+            f" {C_GRAY_DARK}│{RESET} {fit_ansi(f'CaptV2: {v2_col}{v2_display}{RESET}', w4)}"
+        )
+        r2 = (
+            f" {fit_ansi(f'Restart: {Y}{restart_display}{RESET}', w1 - 1)}"
+            f" {C_GRAY_DARK}│{RESET} {fit_ansi(f'Cookie: {C_MINT}{CHECK_ACC_TIME_BLOCKED}s{RESET}', w2)}"
+            f" {C_GRAY_DARK}│{RESET} {fit_ansi(f'JoinSv: {join_col}{join_display}{RESET}', w3)}"
+            f" {C_GRAY_DARK}│{RESET} {fit_ansi(f'Script: {C_HOT_PINK}{cur_sc_name}{RESET}', w4)}"
+        )
+        buf.append(f"{C_CYAN_DEEP}│{RESET}{fit_ansi(r1, inner_w)}{C_CYAN_DEEP}│{RESET}")
+        buf.append(f"{C_CYAN_DEEP}│{RESET}{fit_ansi(r2, inner_w)}{C_CYAN_DEEP}│{RESET}")
     else:
-        # Bố trí 2 cột đều nhau trên màn hình đứng hẹp
-        w_c1 = (inner_w - 3) // 2
-        w_c2 = inner_w - 3 - w_c1
+        avail = inner_w - 3
+        w1 = avail // 2
+        w2 = avail - w1
+        rows_2col = [
+            (f" CPU: {C_MINT}{cpu_str}{RESET}", f" RAM: {C_ICE}{ram_str}{RESET}"),
+            (f" Place: {C_GOLD}{pid_display}{RESET}", f" CaptV2: {v2_col}{v2_display}{RESET}"),
+            (f" Restart: {Y}{restart_display}{RESET}", f" Cookie: {C_MINT}{CHECK_ACC_TIME_BLOCKED}s{RESET}"),
+            (f" JoinSv: {join_col}{join_display}{RESET}", f" Script: {C_HOT_PINK}{cur_sc_name}{RESET}"),
+        ]
+        for left_c, right_c in rows_2col:
+            line_c = f"{fit_ansi(left_c, w1)} {C_GRAY_DARK}│{RESET} {fit_ansi(right_c, w2)}"
+            buf.append(f"{C_CYAN_DEEP}│{RESET}{fit_ansi(line_c, inner_w)}{C_CYAN_DEEP}│{RESET}")
 
-        row1 = f" {fit_ansi(f'CPU: {C_MINT}{cpu_str}{RESET}', w_c1 - 1)}│ {fit_ansi(f'RAM: {C_ICE}{ram_str}{RESET}', w_c2 - 1)}"
-        row2 = f" {fit_ansi(f'Place: {C_GOLD}{pid_display}{RESET}', w_c1 - 1)}│ {fit_ansi(f'CaptV2: {v2_col}{v2_display}{RESET}', w_c2 - 1)}"
-        row3 = f" {fit_ansi(f'Restart: {Y}{restart_display}{RESET}', w_c1 - 1)}│ {fit_ansi(f'Cookie: {C_MINT}{CHECK_ACC_TIME_BLOCKED}s{RESET}', w_c2 - 1)}"
-        row4 = f" {fit_ansi(f'JoinSv: {join_col}{join_display}{RESET}', w_c1 - 1)}│ {fit_ansi(f'Script: {C_HOT_PINK}{cur_sc_name}{RESET}', w_c2 - 1)}"
-        for r in [row1, row2, row3, row4]:
-            print(f"{C_CYAN_DEEP}│{RESET}{fit_ansi(r, inner_w)}{C_CYAN_DEEP}│{RESET}")
+    buf.append(f"{C_CYAN_DEEP}╰{'─' * inner_w}╯{RESET}")
 
-    print(f"{C_CYAN_DEEP}╰{'─' * inner_w}╯{RESET}")
-
-    # 2. Khung Tiến Trình Tài Khoản (Tính toán cột chính xác tuyệt đối theo độ rộng màn hình)
+    # 2. Khung Tiến Trình Tài Khoản
     pkg_cnt = len(selected_packages)
-    acc_title = f" 🎮 TIẾN TRÌNH TÀI KHOẢN ({pkg_cnt} Package) "
+    in_game_cnt = sum(1 for it in selected_packages if states.get(it['pkg'], {}).get('in_game'))
+    acc_title = f" ◈ TIẾN TRÌNH TÀI KHOẢN ({in_game_cnt}/{pkg_cnt} In-Game) "
     dashes_acc = max(2, inner_w - visible_len(acc_title) - 1)
-    print(f"{C_CYAN_DEEP}╭─{acc_title}{'─' * dashes_acc}╮{RESET}")
+    buf.append(f"{C_CYAN_DEEP}╭─{acc_title}{'─' * dashes_acc}╮{RESET}")
 
-    if inner_w >= 85:
-        w_pkg = int(inner_w * 0.35)
-        w_user = int(inner_w * 0.22)
-        w_status = inner_w - w_pkg - w_user - 8
-    elif inner_w >= 70:
-        w_pkg = int(inner_w * 0.35)
-        w_user = int(inner_w * 0.22)
-        w_status = inner_w - w_pkg - w_user - 8
+    # Cột tổng: (w_pkg + 2) + 1 + (w_user + 2) + 1 + (w_status + 2) = inner_w => w_pkg + w_user + w_status = inner_w - 8
+    if inner_w >= 70:
+        w_pkg = int((inner_w - 8) * 0.36)
+        w_user = int((inner_w - 8) * 0.24)
+        w_status = max(12, inner_w - 8 - w_pkg - w_user)
     else:
-        w_pkg = 20
+        w_pkg = 18
         w_user = 13
-        w_status = max(14, inner_w - w_pkg - w_user - 8)
+        w_status = max(12, inner_w - 8 - w_pkg - w_user)
 
-    hdr_str = f" {BOLD}{'Package':<{w_pkg}} │ {'Username':<{w_user}} │ {'Trạng Thái':<{w_status}}{RESET} "
-    print(f"{C_CYAN_DEEP}│{RESET}{fit_ansi(hdr_str, inner_w)}{C_CYAN_DEEP}│{RESET}")
-    print(f"{C_CYAN_DEEP}├{'─' * (w_pkg + 2)}┼{'─' * (w_user + 2)}┼{'─' * (w_status + 2)}┤{RESET}")
+    hdr_str = (
+        f" {BOLD}{fit_ansi('Package', w_pkg)}{RESET} {C_GRAY_DARK}│{RESET} "
+        f"{BOLD}{fit_ansi('Username', w_user)}{RESET} {C_GRAY_DARK}│{RESET} "
+        f"{BOLD}{fit_ansi('Trạng Thái', w_status)}{RESET} "
+    )
+    buf.append(f"{C_CYAN_DEEP}│{RESET}{fit_ansi(hdr_str, inner_w)}{C_CYAN_DEEP}│{RESET}")
+    buf.append(f"{C_CYAN_DEEP}├{'─' * (w_pkg + 2)}┼{'─' * (w_user + 2)}┼{'─' * (w_status + 2)}┤{RESET}")
+
     for item in selected_packages:
         pkg = item['pkg']
-        s_pkg = pkg if len(pkg) <= w_pkg else pkg[:max(1, w_pkg - 3)] + "..."
-        s_name = states[pkg]['display_name']
-        if len(s_name) > w_user: s_name = s_name[:max(1, w_user - 3)] + "..."
-        txt = states[pkg]['text']
-        if len(txt) > w_status: txt = txt[:max(1, w_status - 3)] + "..."
-        col = states[pkg]['color']
-        row_str = f" {s_pkg:<{w_pkg}} │ {WHITE}{s_name:<{w_user}}{RESET} │ {col}{txt:<{w_status}}{RESET} "
-        print(f"{C_CYAN_DEEP}│{RESET}{fit_ansi(row_str, inner_w)}{C_CYAN_DEEP}│{RESET}")
-    print(f"{C_CYAN_DEEP}╰{'─' * (w_pkg + 2)}┴{'─' * (w_user + 2)}┴{'─' * (w_status + 2)}╯{RESET}")
+        st = states.get(pkg, {})
+        s_name = st.get('display_name', '...')
+        txt = st.get('text', '...')
+        col = st.get('color', Y)
+        dot = f"{C_MINT}●{RESET}" if st.get('in_game') else (f"{R}●{RESET}" if col == R else f"{Y}●{RESET}")
+        row_str = (
+            f" {fit_ansi(pkg, w_pkg)} {C_GRAY_DARK}│{RESET} "
+            f"{WHITE}{fit_ansi(s_name, w_user)}{RESET} {C_GRAY_DARK}│{RESET} "
+            f"{dot} {col}{fit_ansi(txt, max(4, w_status - 2))}{RESET} "
+        )
+        buf.append(f"{C_CYAN_DEEP}│{RESET}{fit_ansi(row_str, inner_w)}{C_CYAN_DEEP}│{RESET}")
 
-    print(f" {C_MINT}●{RESET} {BOLD}Đang chạy Live Dashboard...{RESET} {C_GRAY_LIGHT}(Bấm Ctrl+C để về Menu){RESET}")
+    buf.append(f"{C_CYAN_DEEP}╰{'─' * (w_pkg + 2)}┴{'─' * (w_user + 2)}┴{'─' * (w_status + 2)}╯{RESET}")
+    buf.append(f" {C_MINT}●{RESET} {BOLD}Live Dashboard{RESET} {C_GRAY_LIGHT}• Cập nhật 5s • Ctrl+C để về Menu{RESET}")
 
-    # 3. Khung Nhật Ký Hệ Thống Gần Đây
+    # 3. Khung Nhật Ký Hệ Thống: tự co số dòng theo chiều cao màn hình để TUYỆT ĐỐI không cuộn chồng
     if system_logs:
-        log_title = " NHẬT KÝ HỆ THỐNG GẦN ĐÂY "
-        dashes_log = max(2, inner_w - visible_len(log_title) - 1)
-        print(f"{C_CYAN_DEEP}╭─{log_title}{'─' * dashes_log}╮{RESET}")
-        for log in system_logs[-8:]:
-            print(f"{C_CYAN_DEEP}│{RESET}{fit_ansi(' ' + log, inner_w)}{C_CYAN_DEEP}│{RESET}")
-        print(f"{C_CYAN_DEEP}╰{'─' * inner_w}╯{RESET}")
+        remain_rows = term_h - len(buf) - 3
+        max_logs = max(0, min(6, remain_rows))
+        if max_logs > 0:
+            log_title = " ◈ NHẬT KÝ GẦN ĐÂY "
+            dashes_log = max(2, inner_w - visible_len(log_title) - 1)
+            buf.append(f"{C_CYAN_DEEP}╭─{log_title}{'─' * dashes_log}╮{RESET}")
+            for log in system_logs[-max_logs:]:
+                buf.append(f"{C_CYAN_DEEP}│{RESET}{fit_ansi(' ' + log, inner_w)}{C_CYAN_DEEP}│{RESET}")
+            buf.append(f"{C_CYAN_DEEP}╰{'─' * inner_w}╯{RESET}")
+
+    _render_screen_atomic(buf)
 
 # =====================================================================
 # CÀI ĐẶT & AUTO INJECT SCRIPT
@@ -2025,45 +2111,57 @@ def _kill_pkg(pkg, wait_dead=False):
             _invalidate_proc_cache()
             time.sleep(0.4)
 
-def send_roblox_deeplink(pkg, uri=None):
+def send_roblox_deeplink(pkg, uri=None, clear_task=True, alt_scheme=False):
     """
-    Bắn deeplink trực tiếp vào ActivityProtocolLaunch của Roblox (fallback -p pkg nếu clone đổi tên Activity).
-    Hỗ trợ cả roblox://experiences/start?placeId=..., linkCode VIP, và share link.
+    Bắn deeplink chuẩn Android vào đúng package Roblox/Delta Clone (giống hudy_3.3/bak_oct08 đã chạy ổn định):
+    - Dùng -p {pkg} + FLAG_ACTIVITY_NEW_TASK|FLAG_ACTIVITY_CLEAR_TASK (0x10008000) + CATEGORY_BROWSABLE
+      để vượt qua trạng thái kẹt ở ngoài sảnh (ActivityNativeMain alwaysRetainTaskState).
     """
     launch_uri = (uri or build_roblox_launch_uri(pkg) or "").strip()
     if not launch_uri:
         return False
 
-    # Ưu tiên gọi thẳng ActivityProtocolLaunch (tránh đứng ngoài sảnh trên Delta/Clone/VNG)
-    cmd_proto = (
-        f'am start -n "{pkg}/com.roblox.client.ActivityProtocolLaunch" '
-        f'-a android.intent.action.VIEW -d "{launch_uri}" -f 0x10000000'
+    if alt_scheme and launch_uri.startswith("roblox://"):
+        launch_uri = "robloxmobile://" + launch_uri[len("roblox://"):]
+
+    flags = "0x10008000" if clear_task else "0x14000000"
+
+    # 1. Chuẩn Android Intent Resolution: -p {pkg} + VIEW + BROWSABLE + CLEAR_TASK (khớp intent-filter ActivityProtocolLaunch)
+    cmd_pkg = (
+        f'am start -p "{pkg}" -f {flags} '
+        f'-a android.intent.action.VIEW -c android.intent.category.BROWSABLE '
+        f'-d "{launch_uri}"'
     )
-    code, out, err = _run_root_capture(cmd_proto, timeout=6)
+    code, out, err = _run_root_capture(cmd_pkg, timeout=6)
     combined = f"{out}\n{err}".lower()
-    if code == 0 and "error" not in combined and "exception" not in combined:
+    if code == 0 and "error" not in combined and "exception" not in combined and "not started" not in combined:
         return True
 
-    # Fallback 1: implicit VIEW giới hạn trong package
-    cmd_pkg = f'am start -a android.intent.action.VIEW -d "{launch_uri}" -p "{pkg}" -f 0x10000000'
-    code2, out2, err2 = _run_root_capture(cmd_pkg, timeout=6)
+    # 2. Fallback gọi thẳng ActivityProtocolLaunch với cùng cờ CLEAR_TASK + BROWSABLE
+    cmd_proto = (
+        f'am start -n "{pkg}/com.roblox.client.ActivityProtocolLaunch" -f {flags} '
+        f'-a android.intent.action.VIEW -c android.intent.category.BROWSABLE '
+        f'-d "{launch_uri}"'
+    )
+    code2, out2, err2 = _run_root_capture(cmd_proto, timeout=6)
     combined2 = f"{out2}\n{err2}".lower()
     if code2 == 0 and "error" not in combined2 and "exception" not in combined2:
         return True
 
-    # Fallback 2: format roblox://placeId=<id> nếu bản client cũ không nhận /experiences/start
-    m_pid = re.search(r'placeId=(\d+)', launch_uri, re.I)
-    if m_pid and "linkCode=" not in launch_uri and "privateServerLinkCode=" not in launch_uri:
-        alt_uri = f"roblox://placeId={m_pid.group(1)}"
+    # 3. Fallback scheme robloxmobile:// (khai báo song song trong AndroidManifest của Delta VIP)
+    if launch_uri.startswith("roblox://"):
+        mob_uri = "robloxmobile://" + launch_uri[len("roblox://"):]
         safe_root(
-            f"su -c 'am start -n {pkg}/com.roblox.client.ActivityProtocolLaunch -a android.intent.action.VIEW -d \"{alt_uri}\" -f 0x10000000 2>/dev/null || "
-            f"am start -a android.intent.action.VIEW -d \"{alt_uri}\" -p {pkg} -f 0x10000000 2>/dev/null'"
+            f"su -c 'am start -p {pkg} -f {flags} -a android.intent.action.VIEW -c android.intent.category.BROWSABLE -d \"{mob_uri}\" 2>/dev/null'"
         )
         return True
     return False
 
 def boot_pkg_with_verify(pkg, max_retries=3, state=None):
-    """Boot pkg mượt mà, chờ Splash/Executor nạp đủ lâu rồi bắn deeplink 2 nhịp chống kẹt ngoài sảnh."""
+    """
+    Boot pkg TRỰC TIẾP bằng Intent Deeplink (KHÔNG mở ActivitySplash trước — tránh app vào thẳng sảnh
+    rồi nuốt deeplink như lỗi ở bản Two-Stage).
+    """
     for attempt in range(1, max_retries + 1):
         # A) Dọn process cũ hoàn toàn
         safe_root(f"su -c 'am force-stop {pkg}'")
@@ -2075,81 +2173,44 @@ def boot_pkg_with_verify(pkg, max_retries=3, state=None):
             state['deeplink_retries'] = 0
         time.sleep(1.5)
 
-        # B) Giai đoạn 1: Mở ActivitySplash để Delta Executor khởi tạo hook & Window ổn định
-        safe_root(
-            f"su -c 'am start -n {pkg}/com.roblox.client.startup.ActivitySplash -f 0x10000000 2>/dev/null || "
-            f"am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p {pkg} -f 0x10000000 2>/dev/null || "
-            f"monkey -p {pkg} -c android.intent.category.LAUNCHER 1 2>/dev/null'"
-        )
-
-        # Chờ tiến trình xuất hiện + ổn định 6s để Roblox qua màn Splash vào sảnh (tránh bị nuốt deeplink ở giây thứ 3)
-        started = False
-        for _ in range(4):
-            time.sleep(1.5)
-            if is_app_running(pkg, fresh=True):
-                started = True
-                break
-        if not started:
-            if attempt < max_retries:
-                time.sleep(2)
-            continue
-        time.sleep(5)
-
-        # C) Giai đoạn 2: Bắn deeplink vào game (Nhịp 1)
+        # B) Mở TRỰC TIẾP bằng deeplink vào game (giống hudy_3.3 / bak_oct08)
         launch_uri = build_roblox_launch_uri(pkg)
         if launch_uri:
-            send_roblox_deeplink(pkg, launch_uri)
-            time.sleep(6)
+            send_roblox_deeplink(pkg, launch_uri, clear_task=True, alt_scheme=(attempt == max_retries))
+        else:
+            safe_root(f"su -c 'monkey -p {pkg} -c android.intent.category.LAUNCHER 1 2>/dev/null'")
 
-            # Nếu app vẫn đang mở (không crash) -> kiểm tra nếu chưa thấy heartbeat mới thì đẩy nhịp 2 chống kẹt sảnh
-            if not is_app_running(pkg, fresh=True):
-                if attempt < max_retries:
-                    time.sleep(2)
-                continue
-
-            has_fresh_hb = False
-            try:
-                _invalidate_hb_scan_cache()
-                rejoin_t = state.get('rejoin_time', 0) if state else (time.time() - 20)
-                for fp in get_all_heartbeat_files_fast(pkg):
-                    mt = _get_file_mtime(fp)
-                    if mt >= rejoin_t - 5:
-                        has_fresh_hb = True
-                        break
-            except Exception:
-                pass
-
-            if not has_fresh_hb:
-                send_roblox_deeplink(pkg, launch_uri)
-                time.sleep(3)
-
-        if is_app_running(pkg, fresh=True):
-            return True
+        # C) Poll 6 x 2.5s = 15s xác nhận app đã lên ổn định (không bị văng ngay)
+        for _ in range(6):
+            time.sleep(2.5)
+            if is_app_running(pkg, fresh=True):
+                time.sleep(2)
+                if is_app_running(pkg, fresh=True):
+                    return True
 
         if attempt < max_retries:
             time.sleep(2)
 
-    return False
+    # Last resort: mở launcher rồi đẩy deeplink có CLEAR_TASK
+    safe_root(f"su -c 'am force-stop {pkg}'")
+    _invalidate_proc_cache()
+    time.sleep(1.5)
+    safe_root(f"su -c 'monkey -p {pkg} -c android.intent.category.LAUNCHER 1 2>/dev/null'")
+    launch_uri = build_roblox_launch_uri(pkg)
+    if launch_uri:
+        time.sleep(5)
+        send_roblox_deeplink(pkg, launch_uri, clear_task=True)
+    return is_app_running(pkg, fresh=True)
 
 def launch_roblox_to_game(pkg):
-    """Bắn package vào game hoặc VIP Server mượt mà, chống kẹt ngoài sảnh."""
+    """Bắn package trực tiếp vào game hoặc VIP Server (không mở Splash trước gây đứng sảnh)."""
     global target_place_id
     uri = build_roblox_launch_uri(pkg)
     if not uri:
         pid = target_place_id if (target_place_id and str(target_place_id).strip().isdigit()) else "4520749081"
         uri = f"roblox://experiences/start?placeId={pid}"
 
-    # Bước 1: Nếu app chưa chạy, khởi động ActivitySplash trước và chờ 6s cho Executor gắn hook + vào sảnh
-    if not is_app_running(pkg, fresh=True):
-        safe_root(
-            f"su -c 'am start -n {pkg}/com.roblox.client.startup.ActivitySplash -f 0x10000000 2>/dev/null || "
-            f"am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p {pkg} -f 0x10000000 2>/dev/null || "
-            f"monkey -p {pkg} -c android.intent.category.LAUNCHER 1 2>/dev/null'"
-        )
-        time.sleep(6)
-
-    # Bước 2: Bắn deeplink vào game qua ActivityProtocolLaunch
-    send_roblox_deeplink(pkg, uri)
+    send_roblox_deeplink(pkg, uri, clear_task=True)
 
     # Chờ app khởi tạo (poll tối đa 10s)
     for _ in range(5):
@@ -2157,6 +2218,10 @@ def launch_roblox_to_game(pkg):
         if is_app_running(pkg, fresh=True):
             return True
 
+    # Fallback nếu sau 10s vẫn chưa chạy
+    safe_root(f"su -c 'monkey -p {pkg} -c android.intent.category.LAUNCHER 1 2>/dev/null'")
+    time.sleep(4)
+    send_roblox_deeplink(pkg, uri, clear_task=True)
     return is_app_running(pkg, fresh=True)
 
 def _boot_worker(pkg, states):
@@ -4915,7 +4980,7 @@ def monitor_package(pkg, states, last_ok_ping, stop_event):
                         state['text'] = f"Đẩy Vào Game (#{dl_retries + 1})..."
                         state['color'] = C
                         add_log(f"[{pkg[-12:]}] {C}[REJOIN-LOBBY] App đang ở ngoài sảnh ({int(uptime_seconds)}s) -> bắn lại deeplink (lần {dl_retries + 1}/2)...{RESET}")
-                        send_roblox_deeplink(pkg, launch_uri)
+                        send_roblox_deeplink(pkg, launch_uri, clear_task=True, alt_scheme=(dl_retries >= 1))
 
             # === WARMUP (BẢO VỆ GIAI ĐOẠN KHỞI TẠO LOAD GAME BAN ĐẦU - TUYỆT ĐỐI KHÔNG CAN THIỆP/KILL APP) ===
             if current_time < state.get('warmup_until', 0):
@@ -5558,24 +5623,16 @@ def launch_roblox_and_join_game(pkg):
             safe_root(f"su -c 'rm -f \"{lic}\"'")
 
     safe_root(f"su -c 'am force-stop {pkg}'")
+    _invalidate_proc_cache()
     time.sleep(1.5)
-
-    # Giai đoạn 1: Mở Splash trước
-    safe_root(
-        f"su -c 'am start -n {pkg}/com.roblox.client.startup.ActivitySplash -f 0x10000000 2>/dev/null || "
-        f"am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p {pkg} -f 0x10000000 2>/dev/null || "
-        f"monkey -p {pkg} -c android.intent.category.LAUNCHER 1 2>/dev/null'"
-    )
-    time.sleep(3)
 
     uri_k = build_roblox_launch_uri(pkg)
     if not uri_k:
         pid = target_place_id if (target_place_id and str(target_place_id).strip().isdigit()) else "4520749081"
         uri_k = f"roblox://experiences/start?placeId={pid}"
 
-    # Giai đoạn 2: Bắn deeplink với cờ chuẩn FLAG_ACTIVITY_NEW_TASK (0x10000000)
-    cmd = f"su -c 'am start -a android.intent.action.VIEW -d \"{uri_k}\" -p {pkg} -f 0x10000000 2>/dev/null'"
-    safe_root(cmd)
+    # Bắn thẳng bằng deeplink (không mở ActivitySplash trước)
+    send_roblox_deeplink(pkg, uri_k, clear_task=True)
 
     target_lbl = "VIP Server" if (JOIN_SERVER_MODE == "Enable" and JOIN_SERVER_LINK) else f"Place: {target_place_id or 'Sảnh'}"
     add_log(f"[Key] Bắn {pkg[-14:]} vào game ({target_lbl})")
@@ -6131,39 +6188,58 @@ def main():
     inject_user_script()
 
     while True:
-        clear_screen()
-        print_banner()
         vip_cnt = len(selected_packages)
-        vip_tag = f"{GREEN_MINT}({vip_cnt} VIP Active){RESET}" if vip_cnt > 0 else f"{Y}(Chưa có VIP){RESET}"
-        def_tag = " [Mặc định]" if SELECTED_SCRIPT_KEY == "1" else ""
+        vip_tag = f"{GREEN_MINT}({vip_cnt} VIP){RESET}" if vip_cnt > 0 else f"{Y}(0 VIP){RESET}"
         raw_sc = AUTO_INJECT_SCRIPTS.get(SELECTED_SCRIPT_KEY, {}).get("name", "Custom" if SELECTED_SCRIPT_KEY == "custom" else "Tắt")
-        sc_display = f"{GOLD_NEON}[{raw_sc}{def_tag}]{RESET}"
+        sc_display = f"{GOLD_NEON}[{raw_sc}]{RESET}"
 
-        term_w = get_terminal_width()
+        term_w, term_h = get_terminal_size_safe()
         inner_w = term_w - 2
+        menu_buf = _build_banner_lines(compact=(term_h < 18))
 
-        menu_title = " ⚡ MENU ĐIỀU KHIỂN "
+        menu_title = " ◈ MENU ĐIỀU KHIỂN "
         dashes_m = max(2, inner_w - visible_len(menu_title) - 1)
-        print(f"{CYAN_NEON}╭─{menu_title}{'─' * dashes_m}╮{RESET}")
-        print(f"{CYAN_NEON}│{RESET}{fit_ansi('', inner_w)}{CYAN_NEON}│{RESET}")
-        main_items = [
-            f"   {BOLD}{C}[1]{RESET} {WHITE}Quét & Chọn Package Roblox{RESET}    {vip_tag}",
-            f"   {BOLD}{C}[2]{RESET} {WHITE}Cài Đặt Hệ Thống & Script{RESET}     {sc_display}",
-            f"   {BOLD}{C}[3]{RESET} {WHITE}Bắt Đầu Auto Rejoin{RESET}            {BLUE_ICE}(Live Dashboard){RESET}",
-            f"   {BOLD}{C}[4]{RESET} {WHITE}Login Cookie Vào App{RESET}           {PURPLE_NEON}(Direct Inject){RESET}",
-            f"   {BOLD}{C}[5]{RESET} {WHITE}Quản Lý Delta Key & Bypass{RESET}     {GOLD_NEON}(Bacon API){RESET}",
-            f"   {BOLD}{C}[6]{RESET} {WHITE}Kiểm Tra License Delta{RESET}         {GRAY_LIGHT}(Test File){RESET}",
-            f"   {BOLD}{C}[7]{RESET} {WHITE}Trạng Thái Acc / Captcha{RESET}       {PINK_NEON}(Diagnostic){RESET}",
-            f"   {BOLD}{R}[8]{RESET} {WHITE}Thoát Chương Trình{RESET}"
-        ]
-        for mi in main_items:
-            print(f"{CYAN_NEON}│{RESET}{fit_ansi(mi, inner_w)}{CYAN_NEON}│{RESET}")
-        print(f"{CYAN_NEON}│{RESET}{fit_ansi('', inner_w)}{CYAN_NEON}│{RESET}")
-        print(f"{CYAN_NEON}╰{'─' * inner_w}╯{RESET}")
-# box printed above
+        menu_buf.append(f"{CYAN_NEON}╭─{menu_title}{'─' * dashes_m}╮{RESET}")
+
+        if inner_w >= 86:
+            # Bố cục 2 cột gọn gàng cho màn hình ngang -> toàn bộ Logo + Menu nằm lọt trong 1 khung hình
+            avail_m = inner_w - 3
+            w_l = avail_m // 2
+            w_r = avail_m - w_l
+            left_items = [
+                f"  {BOLD}{C}[1]{RESET} {WHITE}Chọn Package Roblox{RESET}  {vip_tag}",
+                f"  {BOLD}{C}[2]{RESET} {WHITE}Cài Đặt & Script{RESET}     {sc_display}",
+                f"  {BOLD}{C}[3]{RESET} {WHITE}Bắt Đầu Auto Rejoin{RESET}  {BLUE_ICE}(Dashboard){RESET}",
+                f"  {BOLD}{C}[4]{RESET} {WHITE}Login Cookie Vào App{RESET} {PURPLE_NEON}(Inject){RESET}",
+            ]
+            right_items = [
+                f"  {BOLD}{C}[5]{RESET} {WHITE}Delta Key & Bypass{RESET}   {GOLD_NEON}(Bacon){RESET}",
+                f"  {BOLD}{C}[6]{RESET} {WHITE}Kiểm Tra License{RESET}     {GRAY_LIGHT}(Delta){RESET}",
+                f"  {BOLD}{C}[7]{RESET} {WHITE}Trạng Thái / Captcha{RESET} {PINK_NEON}(Check){RESET}",
+                f"  {BOLD}{R}[8]{RESET} {WHITE}Thoát Chương Trình{RESET}",
+            ]
+            for li, ri in zip(left_items, right_items):
+                row_m = f"{fit_ansi(li, w_l)} {C_GRAY_DARK}│{RESET} {fit_ansi(ri, w_r)}"
+                menu_buf.append(f"{CYAN_NEON}│{RESET}{fit_ansi(row_m, inner_w)}{CYAN_NEON}│{RESET}")
+        else:
+            main_items = [
+                f"  {BOLD}{C}[1]{RESET} {WHITE}Quét & Chọn Package Roblox{RESET}  {vip_tag}",
+                f"  {BOLD}{C}[2]{RESET} {WHITE}Cài Đặt Hệ Thống & Script{RESET}   {sc_display}",
+                f"  {BOLD}{C}[3]{RESET} {WHITE}Bắt Đầu Auto Rejoin{RESET}          {BLUE_ICE}(Dashboard){RESET}",
+                f"  {BOLD}{C}[4]{RESET} {WHITE}Login Cookie Vào App{RESET}         {PURPLE_NEON}(Inject){RESET}",
+                f"  {BOLD}{C}[5]{RESET} {WHITE}Quản Lý Delta Key & Bypass{RESET}   {GOLD_NEON}(Bacon API){RESET}",
+                f"  {BOLD}{C}[6]{RESET} {WHITE}Kiểm Tra License Delta{RESET}       {GRAY_LIGHT}(Test){RESET}",
+                f"  {BOLD}{C}[7]{RESET} {WHITE}Trạng Thái Acc / Captcha{RESET}     {PINK_NEON}(Check){RESET}",
+                f"  {BOLD}{R}[8]{RESET} {WHITE}Thoát Chương Trình{RESET}"
+            ]
+            for mi in main_items:
+                menu_buf.append(f"{CYAN_NEON}│{RESET}{fit_ansi(mi, inner_w)}{CYAN_NEON}│{RESET}")
+
+        menu_buf.append(f"{CYAN_NEON}╰{'─' * inner_w}╯{RESET}")
+        _render_screen_atomic(menu_buf)
         try:
             fix_tty()
-            choice = safe_input(f"\n{BOLD}{CYAN_NEON}HuDy{RESET} {PINK_NEON}❯{RESET} ").strip()
+            choice = safe_input(f"{BOLD}{CYAN_NEON}HuDy{RESET} {PINK_NEON}❯{RESET} ").strip()
         except EOFError:
             fix_tty()
             continue
