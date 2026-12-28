@@ -1631,19 +1631,19 @@ task.spawn(function()
         end
     end)
 end)"""
-    safe_root("su -c 'find /sdcard/ /data/media/0/Android/ -maxdepth 6 -type f -name \"*checkhudyhub.lua\" -delete 2>/dev/null; true'")
+    _run_root_capture("find /sdcard/ /data/media/0/Android/ -maxdepth 6 -type f -name '*checkhudyhub.lua' -delete 2>/dev/null; true", timeout=10)
     temp_lua = "/data/local/tmp/universal_checkhudyhub.lua"
     write_file_safe(temp_lua, lua_code)
-    # Quét đầy đủ autoexec ở cả /sdcard (depth 6 cho Android/data/<pkg>/files/Delta/Autoexec), /data/media/0 và /data/data/<pkg>
-    pkg_data_dirs = " ".join(f"'/data/data/{item['pkg']}'" for item in (selected_packages or []) if item.get('pkg'))
-    root_cmd = (
-        f"su -c 'for base in /sdcard /data/media/0/Android/data /data/media/0/Android/media {pkg_data_dirs}; do "
-        f"[ -d \"$base\" ] && find \"$base\" -maxdepth 6 -type d -iname \"*autoexec*\" 2>/dev/null; done | sort -u | "
-        f"while IFS= read -r dir; do "
-        f"[ -d \"$dir\" ] && cp \"{temp_lua}\" \"$dir/universal_checkhudyhub.lua\" && chmod 777 \"$dir/universal_checkhudyhub.lua\"; "
-        f"done; rm -f \"{temp_lua}\" 2>/dev/null; true'"
+    # Quét đầy đủ autoexec (dùng _run_root_capture truyền trực tiếp argv su -c, không lỗi ngoặc đơn lồng nhau)
+    pkg_data_dirs = " ".join(f'\"/data/data/{item["pkg"]}\"' for item in (selected_packages or []) if item.get('pkg'))
+    inject_sh = (
+        f'for base in "/sdcard" "/data/media/0/Android/data" "/data/media/0/Android/media" {pkg_data_dirs}; do '
+        f'[ -d "$base" ] && find "$base" -maxdepth 6 -type d -iname "*autoexec*" 2>/dev/null; done | sort -u | '
+        f'while IFS= read -r dir; do '
+        f'[ -d "$dir" ] && cp "{temp_lua}" "$dir/universal_checkhudyhub.lua" && chmod 777 "$dir/universal_checkhudyhub.lua"; '
+        f'done; rm -f "{temp_lua}" 2>/dev/null; true'
     )
-    safe_root(root_cmd)
+    _run_root_capture(inject_sh, timeout=15)
 
 # =====================================================================
 
@@ -1690,19 +1690,19 @@ task.spawn(function()
     end)
 end)"""
 
-    safe_root("su -c 'find /sdcard/ /data/media/0/Android/ -maxdepth 6 -type f -name \"*user_autoinject.lua\" -delete 2>/dev/null; true'")
+    _run_root_capture("find /sdcard/ /data/media/0/Android/ -maxdepth 6 -type f -name '*user_autoinject.lua' -delete 2>/dev/null; true", timeout=10)
     temp_lua = "/data/local/tmp/user_autoinject.lua"
     write_file_safe(temp_lua, lua_code)
 
-    pkg_data_dirs = " ".join(f"'/data/data/{item['pkg']}'" for item in (selected_packages or []) if item.get('pkg'))
-    root_cmd = (
-        f"su -c 'for base in /sdcard /data/media/0/Android/data /data/media/0/Android/media {pkg_data_dirs}; do "
-        f"[ -d \"$base\" ] && find \"$base\" -maxdepth 6 -type d -iname \"*autoexec*\" 2>/dev/null; done | sort -u | "
-        f"while IFS= read -r dir; do "
-        f"[ -d \"$dir\" ] && cp \"{temp_lua}\" \"$dir/user_autoinject.lua\" && chmod 777 \"$dir/user_autoinject.lua\"; "
-        f"done; rm -f \"{temp_lua}\" 2>/dev/null; true'"
+    pkg_data_dirs = " ".join(f'\"/data/data/{item["pkg"]}\"' for item in (selected_packages or []) if item.get('pkg'))
+    inject_sh = (
+        f'for base in "/sdcard" "/data/media/0/Android/data" "/data/media/0/Android/media" {pkg_data_dirs}; do '
+        f'[ -d "$base" ] && find "$base" -maxdepth 6 -type d -iname "*autoexec*" 2>/dev/null; done | sort -u | '
+        f'while IFS= read -r dir; do '
+        f'[ -d "$dir" ] && cp "{temp_lua}" "$dir/user_autoinject.lua" && chmod 777 "$dir/user_autoinject.lua"; '
+        f'done; rm -f "{temp_lua}" 2>/dev/null; true'
     )
-    safe_root(root_cmd)
+    _run_root_capture(inject_sh, timeout=15)
     inject_type = "Code trực tiếp" if is_direct_code else "URL"
     print(f"{G}[✓] Đã inject '{script_name}' ({inject_type}) -> user_autoinject.lua!{RESET}")
 
@@ -4978,26 +4978,9 @@ def monitor_package(pkg, states, last_ok_ping, stop_event):
                 rejoin_t = state.get('rejoin_time', 0)
                 if hb != -1 and (hb >= rejoin_t - 15) and (current_time - hb <= 120):
                     state['in_game'] = True
-                    state['deeplink_retries'] = 0
                     # Nếu đã in_game thì hoàn tất warmup ngay
                     if current_time < state.get('warmup_until', 0):
                         state['warmup_until'] = 0
-
-            # === CHỐNG KẸT NGOÀI SẢNH: CHỈ ĐẨY DEEPLINK NẾU CHẮC CHẮN ĐANG Ở SẢNH (KHÔNG CÓ MainGameActivity) ===
-            if not state.get('in_game') and is_app_running(pkg):
-                dl_retries = state.get('deeplink_retries', 0)
-                if (dl_retries == 0 and uptime_seconds >= 45) or (dl_retries == 1 and uptime_seconds >= 90):
-                    if is_pkg_in_game_activity(pkg):
-                        # App ĐANG ở trong game (MainGameActivity) -> KHÔNG ĐƯỢC bắn deeplink (sẽ làm văng ra sảnh!)
-                        state['deeplink_retries'] = 2
-                    else:
-                        launch_uri = build_roblox_launch_uri(pkg)
-                        if launch_uri:
-                            state['deeplink_retries'] = dl_retries + 1
-                            state['text'] = f"Đẩy Vào Game (#{dl_retries + 1})..."
-                            state['color'] = C
-                            add_log(f"[{pkg[-12:]}] {C}[REJOIN-LOBBY] App đang ở ngoài sảnh ({int(uptime_seconds)}s) -> bắn lại deeplink (lần {dl_retries + 1}/2)...{RESET}")
-                            send_roblox_deeplink(pkg, launch_uri, clear_task=True, alt_scheme=(dl_retries >= 1))
 
             # === WARMUP (BẢO VỆ GIAI ĐOẠN KHỞI TẠO LOAD GAME BAN ĐẦU - TUYỆT ĐỐI KHÔNG CAN THIỆP/KILL APP) ===
             if current_time < state.get('warmup_until', 0):
