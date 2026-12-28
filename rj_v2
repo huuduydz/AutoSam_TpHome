@@ -1594,30 +1594,32 @@ def select_package_menu():
 def _find_autoexec_dirs():
     """
     Tìm nhanh toàn bộ thư mục autoexec của các executor (Delta/DeltaQT/Codex/Fluxus/Arceus/Hydrogen...)
-    KHÔNG quét sâu vào /sdcard/Android/data/*/cache gây timeout 15s.
-    Hỗ trợ cả su -c lẫn su -mm -c (Android 11-14 Scoped Storage).
+    - LUÔN dùng /sdcard/ (có dấu / cuối để dereference symlink /sdcard trên Android!) và /storage/emulated/0/
+    - Dùng cú pháp find chuẩn Toybox/Android (không dùng -path -prune dễ lỗi trên một số ROM)
+    - Quét thêm /files và /media của các package đang chọn + fallback su -mm cho Android 11-14.
     """
     pkg_bases = []
     for item in (selected_packages or []):
         pkg = item.get('pkg')
         if pkg:
             pkg_bases.extend([
-                f"/sdcard/Android/data/{pkg}/files",
                 f"/sdcard/Android/media/{pkg}",
-                f"/data/media/0/Android/data/{pkg}/files",
+                f"/sdcard/Android/data/{pkg}/files",
+                f"/storage/emulated/0/Android/media/{pkg}",
+                f"/storage/emulated/0/Android/data/{pkg}/files",
                 f"/data/media/0/Android/media/{pkg}",
+                f"/data/media/0/Android/data/{pkg}/files",
                 f"/data/data/{pkg}/files",
             ])
 
-    # Quét /sdcard tầng nông (bỏ nhánh /sdcard/Android để tránh hàng chục ngàn thư mục cache)
-    # + chỉ quét đúng thư mục files/media của các package đã chọn
     pkg_arg = " ".join(f'"{p}"' for p in pkg_bases)
+    # 1) /sdcard/ và /storage/emulated/0/ ở maxdepth 3 (y hệt hudy_3.py -> không chui vào Android/data/<pkg>/cache ở depth 4+)
+    # 2) Quét riêng files/media của các package đã chọn ở maxdepth 4
     find_sh = (
-        'if [ -d "/sdcard" ]; then '
-        'find "/sdcard" -maxdepth 3 -path "/sdcard/Android" -prune -o -type d -iname "*autoexec*" -print 2>/dev/null; '
-        'fi; '
+        'find /sdcard/ -maxdepth 3 -type d -iname "*autoexec*" 2>/dev/null; '
+        'find /storage/emulated/0/ -maxdepth 3 -type d -iname "*autoexec*" 2>/dev/null; '
         f'for b in {pkg_arg}; do '
-        'if [ -d "$b" ]; then find "$b" -maxdepth 4 -type d -iname "*autoexec*" 2>/dev/null; fi; '
+        'if [ -d "$b" ]; then find "$b/" -maxdepth 4 -type d -iname "*autoexec*" 2>/dev/null; fi; '
         'done; true'
     )
 
@@ -1635,8 +1637,12 @@ def _find_autoexec_dirs():
             )
             for line in (proc.stdout or "").splitlines():
                 d = line.strip().rstrip("/")
-                if d and d not in seen:
-                    seen.add(d)
+                if not d:
+                    continue
+                # Khử trùng đường dẫn ảo /storage/emulated/0/... vs /sdcard/... (cùng 1 thư mục vật lý)
+                norm = d.replace("/storage/emulated/0/", "/sdcard/").replace("/data/media/0/", "/sdcard/")
+                if norm not in seen:
+                    seen.add(norm)
                     dirs.append(d)
             if dirs:
                 break
@@ -1824,7 +1830,9 @@ def get_all_heartbeat_files_fast(pkg=None):
 
     shared_exec_dirs = [
         "/sdcard/Delta",
+        "/storage/emulated/0/Delta",
         "/sdcard/DeltaQT",
+        "/storage/emulated/0/DeltaQT",
         "/sdcard/Codex",
         "/sdcard/Fluxus",
         "/sdcard/Arceus X",
@@ -1839,6 +1847,8 @@ def get_all_heartbeat_files_fast(pkg=None):
         search_dirs = [
             f"/sdcard/Android/media/{pkg}",
             f"/sdcard/Android/data/{pkg}",
+            f"/storage/emulated/0/Android/media/{pkg}",
+            f"/storage/emulated/0/Android/data/{pkg}",
             f"/data/media/0/Android/media/{pkg}",
             f"/data/media/0/Android/data/{pkg}",
             f"/data/data/{pkg}",
@@ -1847,6 +1857,8 @@ def get_all_heartbeat_files_fast(pkg=None):
         search_dirs = [
             "/sdcard/Android/media",
             "/sdcard/Android/data",
+            "/storage/emulated/0/Android/media",
+            "/storage/emulated/0/Android/data",
             "/data/media/0/Android/media",
             "/data/media/0/Android/data",
         ] + shared_exec_dirs
@@ -1854,7 +1866,7 @@ def get_all_heartbeat_files_fast(pkg=None):
     dirs_arg = " ".join(f'"{d}"' for d in search_dirs)
     shell_body = (
         f'for d in {dirs_arg}; do '
-        f'if [ -d "$d" ]; then find "$d" -maxdepth 6 -iname "*_checkhudyhub.json" -type f 2>/dev/null; fi; '
+        f'if [ -d "$d" ]; then find "$d/" -maxdepth 6 -iname "*_checkhudyhub.json" -type f 2>/dev/null; fi; '
         f'done; true'
     )
 
