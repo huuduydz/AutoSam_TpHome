@@ -1602,22 +1602,25 @@ task.spawn(function()
         if not LocalPlayer then return end
 
         local fileName = "rj_" .. tostring(LocalPlayer.Name) .. "_checkhudyhub.json"
-        local sWF = true
         local firstWrite = true
 
-        while sWF do
+        while true do
             if not firstWrite then
                 task.wait(12)
             end
             firstWrite = false
+
+            -- Chỉ tạm ngưng ghi heartbeat khi thật sự mất kết nối/bị kick (256-292, 524, 529)
+            -- KHÔNG dừng vòng lặp khi dính 772 (Server Full) / 773 / 769 lúc đang hop server!
+            local isDisconnected = false
             pcall(function()
                 local errOk, errCode = pcall(function() return GuiService:GetErrorCode().Value end)
-                if errOk and (errCode == 1 or errCode == 773 or errCode == 772 or errCode == 769 or (errCode >= 256 and errCode <= 290)) then
-                    sWF = false
+                if errOk and ((errCode >= 256 and errCode <= 292) or errCode == 524 or errCode == 529) then
+                    isDisconnected = true
                 end
             end)
 
-            if sWF then
+            if not isDisconnected then
                 pcall(function()
                     local curTime = os.time()
                     pcall(function()
@@ -1940,15 +1943,16 @@ def get_heartbeat(acc_name, pkg):
     return -1
 
 def discover_unbound_account(pkg, states):
-    """Tìm acc chưa được claim. Dùng mtime giống hudy_2.py (đã hoạt động)."""
+    """Tìm acc chưa được claim (so khớp không phân biệt hoa/thường để chống tranh giành giữa nhiều tab)."""
     global CLAIMED_NAMES, file_to_pkg_binding
 
     active_names_other_pkgs = {
-        s['bound_name'] for p, s in states.items()
+        str(s['bound_name']).lower() for p, s in states.items()
         if p != pkg and s.get('bound_name')
     }
     with shared_lock:
         blocked_files = {fp for fp, fp_pkg in file_to_pkg_binding.items() if fp_pkg != pkg}
+        claimed_low = {str(n).lower() for n in CLAIMED_NAMES}
 
     all_files = get_all_heartbeat_files_fast(pkg)
     candidates = []
@@ -1965,7 +1969,8 @@ def discover_unbound_account(pkg, states):
 
     with shared_lock:
         for name, mtime, fpath in candidates:
-            if name not in CLAIMED_NAMES and name not in active_names_other_pkgs:
+            n_low = name.lower()
+            if n_low not in claimed_low and n_low not in active_names_other_pkgs:
                 CLAIMED_NAMES.add(name)
                 file_to_pkg_binding[fpath] = pkg
                 return name
@@ -3676,7 +3681,7 @@ def extract_roblox_cookie_with_source(pkg):
     ]
     try:
         f_code, f_out, _ = _run_root_capture(
-            f"find '/data/data/{pkg}/' \( -name 'Cookies' -o -iname '*cookie*.db' \) -type f 2>/dev/null",
+            rf"find '/data/data/{pkg}/' \( -name 'Cookies' -o -iname '*cookie*.db' \) -type f 2>/dev/null",
             timeout=3
         )
         if f_code == 0 and f_out:
