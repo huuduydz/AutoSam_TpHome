@@ -2,12 +2,19 @@
 _hudy_setup() {
     local URL="https://raw.githubusercontent.com/huuduydz/AutoSam_TpHome/main/rj_v2"
     local DST="$HOME/hudy.py"
-    local BIN="${PREFIX:-/usr}/bin/hudy"
+    local PFX="${PREFIX:-/data/data/com.termux/files/usr}"
+    local BIN="$PFX/bin/hudy"
 
     echo "[*] HuDy Rejoin Setup..."
 
     if ! command -v python >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1; then
         export DEBIAN_FRONTEND=noninteractive
+        # Gỡ kẹt nếu phiên apt/dpkg trước đó bị treo ngầm (trên Android hiện là linker64)
+        pkill -9 -f 'files/usr/bin/apt' 2>/dev/null || true
+        pkill -9 -f 'files/usr/bin/dpkg' 2>/dev/null || true
+        rm -f "$PFX/var/lib/dpkg/lock-frontend" "$PFX/var/lib/dpkg/lock" "$PFX/var/cache/apt/archives/lock" 2>/dev/null || true
+        dpkg --configure -a --force-confdef --force-confnew >/dev/null 2>&1 || true
+
         apt-get update -y && \
         apt-get install -y \
             -o Dpkg::Options::="--force-confdef" \
