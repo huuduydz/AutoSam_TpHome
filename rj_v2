@@ -1545,16 +1545,18 @@ task.spawn(function()
         end
     end)
 end)"""
-    safe_root("su -c 'find /sdcard/ -maxdepth 4 -type f -name \"*checkhudyhub.lua\" -delete 2>/dev/null'")
-    temp_lua = "/sdcard/Download/universal_checkhudyhub.lua"
-    try:
-        with open(temp_lua, "w", encoding="utf-8") as f:
-            f.write(lua_code)
-    except Exception:
-        safe_root(f"""su -c 'cat << \\'EOF\\' > {temp_lua}
-{lua_code}
-EOF'""")
-    root_cmd = f"""su -c "for dir in \\$(find /sdcard/ -maxdepth 3 -type d -iname '*autoexec*' 2>/dev/null); do cp {temp_lua} \\"\\$dir/universal_checkhudyhub.lua\\" && chmod 777 \\"\\$dir/universal_checkhudyhub.lua\\"; done; rm {temp_lua}" """
+    safe_root("su -c 'find /sdcard/ /data/media/0/Android/ -maxdepth 6 -type f -name \"*checkhudyhub.lua\" -delete 2>/dev/null; true'")
+    temp_lua = "/data/local/tmp/universal_checkhudyhub.lua"
+    write_file_safe(temp_lua, lua_code)
+    # Quét đầy đủ autoexec ở cả /sdcard (depth 6 cho Android/data/<pkg>/files/Delta/Autoexec), /data/media/0 và /data/data/<pkg>
+    pkg_data_dirs = " ".join(f"'/data/data/{item['pkg']}'" for item in (selected_packages or []) if item.get('pkg'))
+    root_cmd = (
+        f"su -c 'for base in /sdcard /data/media/0/Android/data /data/media/0/Android/media {pkg_data_dirs}; do "
+        f"[ -d \"$base\" ] && find \"$base\" -maxdepth 6 -type d -iname \"*autoexec*\" 2>/dev/null; done | sort -u | "
+        f"while IFS= read -r dir; do "
+        f"[ -d \"$dir\" ] && cp \"{temp_lua}\" \"$dir/universal_checkhudyhub.lua\" && chmod 777 \"$dir/universal_checkhudyhub.lua\"; "
+        f"done; rm -f \"{temp_lua}\" 2>/dev/null; true'"
+    )
     safe_root(root_cmd)
 
 # =====================================================================
@@ -1602,15 +1604,18 @@ task.spawn(function()
     end)
 end)"""
 
-    safe_root("su -c 'find /sdcard/ -maxdepth 5 -type f -name \"*user_autoinject.lua\" -delete 2>/dev/null'")
-    temp_lua = "/sdcard/Download/user_autoinject.lua"
-    try:
-        with open(temp_lua, "w", encoding="utf-8") as f:
-            f.write(lua_code)
-    except Exception:
-        pass
+    safe_root("su -c 'find /sdcard/ /data/media/0/Android/ -maxdepth 6 -type f -name \"*user_autoinject.lua\" -delete 2>/dev/null; true'")
+    temp_lua = "/data/local/tmp/user_autoinject.lua"
+    write_file_safe(temp_lua, lua_code)
 
-    root_cmd = f"""su -c "for dir in \\$(find /sdcard/ -maxdepth 3 -type d -iname '*autoexec*' 2>/dev/null); do cp {temp_lua} \\"\\$dir/user_autoinject.lua\\" && chmod 777 \\"\\$dir/user_autoinject.lua\\"; done; rm {temp_lua}" """
+    pkg_data_dirs = " ".join(f"'/data/data/{item['pkg']}'" for item in (selected_packages or []) if item.get('pkg'))
+    root_cmd = (
+        f"su -c 'for base in /sdcard /data/media/0/Android/data /data/media/0/Android/media {pkg_data_dirs}; do "
+        f"[ -d \"$base\" ] && find \"$base\" -maxdepth 6 -type d -iname \"*autoexec*\" 2>/dev/null; done | sort -u | "
+        f"while IFS= read -r dir; do "
+        f"[ -d \"$dir\" ] && cp \"{temp_lua}\" \"$dir/user_autoinject.lua\" && chmod 777 \"$dir/user_autoinject.lua\"; "
+        f"done; rm -f \"{temp_lua}\" 2>/dev/null; true'"
+    )
     safe_root(root_cmd)
     inject_type = "Code trực tiếp" if is_direct_code else "URL"
     print(f"{G}[✓] Đã inject '{script_name}' ({inject_type}) -> user_autoinject.lua!{RESET}")
@@ -1619,24 +1624,23 @@ end)"""
 # HEARTBEAT & ACCOUNT DISCOVERY (ĐÃ SỬA TÌM ĐÚNG FILE)
 # =====================================================================
 def extract_username_from_filename(filename):
-    """Lấy tên ingame từ tên file kiểu rj_TEN_checkhudyhub.json hoặc r_j_TEN_checkhudyhub.json..."""
+    """Lấy đúng tên ingame từ tên file rj_<TEN>_checkhudyhub.json (giữ nguyên dấu '_' trong username)."""
     base = os.path.basename(filename)
-    # Xóa đuôi _checkhudyhub.json
-    if base.endswith('_checkhudyhub.json'):
+    low = base.lower()
+    if low.endswith('_checkhudyhub.json'):
         base = base[:-len('_checkhudyhub.json')]
     else:
-        # Không đúng định dạng, thử tách phần trước đuôi .json
         base = os.path.splitext(base)[0]
-    # Tách bởi dấu gạch dưới, lấy phần tử cuối cùng (sau khi đã bỏ hậu tố) làm tên
-    # Với rj_TEN -> parts = ['rj', 'TEN'] -> lấy parts[-1]
-    # Với r_j_TEN -> parts = ['r', 'j', 'TEN'] -> lấy parts[-1]
-    parts = base.split('_')
-    if len(parts) >= 2:
-        return parts[-1]  # Phần cuối là tên
-    return base  # fallback
+    # Bỏ đúng tiền tố rj_ hoặc r_j_ (không split('_')[-1] làm cụt username có '_')
+    cleaned = re.sub(r'^r_?j_', '', base, flags=re.IGNORECASE)
+    return cleaned.strip() if cleaned else base
+
+def _invalidate_hb_scan_cache():
+    with _hb_scan_lock:
+        _hb_scan_cache.clear()
 
 def get_all_heartbeat_files_fast(pkg=None):
-    """Tìm file heartbeat bằng 1 lệnh su find duy nhất (đã bỏ đường dẫn trùng & cache 4s)."""
+    """Tìm file heartbeat qua su -c (và fallback su -mm cho Android 11-14 Scoped Storage), không mất kết quả khi 1 thư mục không tồn tại."""
     cache_key = pkg or "*"
     now = time.time()
     with _hb_scan_lock:
@@ -1644,42 +1648,64 @@ def get_all_heartbeat_files_fast(pkg=None):
         if cached and (now - cached[0]) < _HB_SCAN_TTL:
             return list(cached[1])
 
-    # /storage/emulated/0 là cùng mount với /sdcard -> không quét trùng 2 lần
+    shared_exec_dirs = [
+        "/sdcard/Delta",
+        "/sdcard/DeltaQT",
+        "/sdcard/Codex",
+        "/sdcard/Fluxus",
+        "/sdcard/Arceus X",
+        "/sdcard/Hydrogen",
+        "/sdcard/Cryptic",
+        "/sdcard/Ronix",
+        "/sdcard/Krnl",
+        "/sdcard/VegaX",
+        "/sdcard/ModWorkspace",
+    ]
     if pkg:
         search_dirs = [
             f"/sdcard/Android/media/{pkg}",
             f"/sdcard/Android/data/{pkg}",
-            "/sdcard/Delta",
-            "/sdcard/DeltaQT",
-        ]
+            f"/data/media/0/Android/media/{pkg}",
+            f"/data/media/0/Android/data/{pkg}",
+            f"/data/data/{pkg}",
+        ] + shared_exec_dirs
     else:
         search_dirs = [
             "/sdcard/Android/media",
             "/sdcard/Android/data",
-            "/sdcard/Delta",
-            "/sdcard/DeltaQT",
-            "/sdcard/ModWorkspace",
-        ]
+            "/data/media/0/Android/media",
+            "/data/media/0/Android/data",
+        ] + shared_exec_dirs
 
     dirs_arg = " ".join(f'"{d}"' for d in search_dirs)
+    shell_body = (
+        f'for d in {dirs_arg}; do '
+        f'if [ -d "$d" ]; then find "$d" -maxdepth 6 -iname "*_checkhudyhub.json" -type f 2>/dev/null; fi; '
+        f'done; true'
+    )
+
     results = []
-    try:
-        cmd = (
-            f"su -c 'for d in {dirs_arg}; do [ -d \"$d\" ] && "
-            f"find \"$d\" -maxdepth 6 -iname \"*_checkhudyhub.json\" -type f 2>/dev/null; done'"
-        )
-        out = subprocess.check_output(
-            cmd, shell=True, text=True, timeout=6,
-            stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-        ).strip()
-        seen = set()
-        for line in out.splitlines():
-            line = line.strip()
-            if line and '_checkhudyhub.json' in line and line not in seen:
-                seen.add(line)
-                results.append(line)
-    except:
-        pass
+    seen = set()
+    for su_argv in (["su", "-c", shell_body], ["su", "-mm", "-c", shell_body]):
+        try:
+            proc = subprocess.run(
+                su_argv,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=7
+            )
+            out = (proc.stdout or "").strip()
+            for line in out.splitlines():
+                line = line.strip()
+                if line and '_checkhudyhub.json' in line.lower() and line not in seen:
+                    seen.add(line)
+                    results.append(line)
+            if results:
+                break
+        except Exception:
+            pass
 
     with _hb_scan_lock:
         _hb_scan_cache[cache_key] = (time.time(), results)
@@ -1710,21 +1736,33 @@ def _get_file_mtime_root(filepath):
     return 0
 
 def _get_file_mtime(filepath):
-    """Lấy mtime - thử getmtime trước, fallback su stat cho file cần root."""
+    """Lấy mtime - thử os.path.getmtime -> su stat -> su -mm stat -> fallback đọc timestamp trong JSON."""
     try:
-        return os.path.getmtime(filepath)
+        mt = os.path.getmtime(filepath)
+        if mt and mt > 0:
+            return mt
     except:
         pass
-    try:
-        out = subprocess.check_output(
-            f"su -c 'stat -c %Y \"{filepath}\" 2>/dev/null'",
-            shell=True, text=True, timeout=3,
-            stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-        ).strip()
-        if out.isdigit():
-            return float(out)
-    except:
-        pass
+    stat_cmd = f'stat -c %Y "{filepath}" 2>/dev/null || busybox stat -c %Y "{filepath}" 2>/dev/null'
+    for su_argv in (["su", "-c", stat_cmd], ["su", "-mm", "-c", stat_cmd]):
+        try:
+            proc = subprocess.run(
+                su_argv,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=3
+            )
+            out = (proc.stdout or "").strip()
+            if out.isdigit() and int(out) > 0:
+                return float(out)
+        except:
+            pass
+    # Fallback cuối: đọc timestamp trực tiếp bên trong nội dung JSON
+    ts = _read_json_timestamp(filepath)
+    if ts and ts > 0:
+        return ts
     return -1
 
 import json as _json_mod
@@ -1739,16 +1777,25 @@ def _read_json_timestamp(filepath):
             raw = fh.read().strip()
     except:
         pass
-    # Fallback: đọc qua su -c cat (file trong /sdcard/Android/ cần root)
+    # Fallback: đọc qua su -c cat / su -mm -c cat (file trong /sdcard/Android/ hoặc /data/media/0/)
     if not raw:
-        try:
-            raw = subprocess.check_output(
-                f"su -c 'cat \"{filepath}\" 2>/dev/null'",
-                shell=True, text=True, timeout=3,
-                stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-            ).strip()
-        except:
-            pass
+        cat_cmd = f'cat "{filepath}" 2>/dev/null'
+        for su_argv in (["su", "-c", cat_cmd], ["su", "-mm", "-c", cat_cmd]):
+            try:
+                proc = subprocess.run(
+                    su_argv,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                    timeout=3
+                )
+                out = (proc.stdout or "").strip()
+                if out:
+                    raw = out
+                    break
+            except:
+                pass
     if not raw:
         return -1
     try:
@@ -1765,7 +1812,7 @@ def _read_json_timestamp(filepath):
     return -1
 
 def get_heartbeat(acc_name, pkg):
-    """Trả về mtime của file heartbeat - giống hudy_2.py đã hoạt động."""
+    """Trả về mtime của file heartbeat (hỗ trợ cả Android 11-14 nơi os.path.exists trả False dù file tồn tại qua root)."""
     global json_path_cache, heartbeat_last_check, file_to_pkg_binding
     now = time.time()
     if pkg not in json_path_cache:
@@ -1776,24 +1823,24 @@ def get_heartbeat(acc_name, pkg):
 
     if acc_name in cache:
         cached_path, cached_mtime = cache[acc_name]
-        if os.path.exists(cached_path):
-            if now - last_check.get(acc_name, 0) < 15:
-                return cached_mtime
-            mtime = _get_file_mtime(cached_path)
-            if mtime > 0:
-                cache[acc_name] = (cached_path, mtime)
-                last_check[acc_name] = now
-                with shared_lock:
-                    file_to_pkg_binding[cached_path] = pkg
-                return mtime
+        if now - last_check.get(acc_name, 0) < 10:
+            return cached_mtime
+        mtime = _get_file_mtime(cached_path)
+        if mtime > 0:
+            cache[acc_name] = (cached_path, mtime)
+            last_check[acc_name] = now
+            with shared_lock:
+                file_to_pkg_binding[cached_path] = pkg
+            return mtime
         del cache[acc_name]
 
     all_files = get_all_heartbeat_files_fast(pkg)
     best_mtime = 0
     best_file = None
+    acc_low = str(acc_name).lower()
     for f in all_files:
         name_in_file = extract_username_from_filename(f)
-        if name_in_file == acc_name:
+        if name_in_file.lower() == acc_low:
             mtime = _get_file_mtime(f)
             if mtime > best_mtime:
                 best_mtime = mtime
@@ -1978,32 +2025,106 @@ def _kill_pkg(pkg, wait_dead=False):
             _invalidate_proc_cache()
             time.sleep(0.4)
 
-def boot_pkg_with_verify(pkg, max_retries=3):
-    """Boot pkg với tối đa 3 lần thử mượt mà, chống xung đột process và chống văng app (Anti-Crash Two-Stage)."""
+def send_roblox_deeplink(pkg, uri=None):
+    """
+    Bắn deeplink trực tiếp vào ActivityProtocolLaunch của Roblox (fallback -p pkg nếu clone đổi tên Activity).
+    Hỗ trợ cả roblox://experiences/start?placeId=..., linkCode VIP, và share link.
+    """
+    launch_uri = (uri or build_roblox_launch_uri(pkg) or "").strip()
+    if not launch_uri:
+        return False
+
+    # Ưu tiên gọi thẳng ActivityProtocolLaunch (tránh đứng ngoài sảnh trên Delta/Clone/VNG)
+    cmd_proto = (
+        f'am start -n "{pkg}/com.roblox.client.ActivityProtocolLaunch" '
+        f'-a android.intent.action.VIEW -d "{launch_uri}" -f 0x10000000'
+    )
+    code, out, err = _run_root_capture(cmd_proto, timeout=6)
+    combined = f"{out}\n{err}".lower()
+    if code == 0 and "error" not in combined and "exception" not in combined:
+        return True
+
+    # Fallback 1: implicit VIEW giới hạn trong package
+    cmd_pkg = f'am start -a android.intent.action.VIEW -d "{launch_uri}" -p "{pkg}" -f 0x10000000'
+    code2, out2, err2 = _run_root_capture(cmd_pkg, timeout=6)
+    combined2 = f"{out2}\n{err2}".lower()
+    if code2 == 0 and "error" not in combined2 and "exception" not in combined2:
+        return True
+
+    # Fallback 2: format roblox://placeId=<id> nếu bản client cũ không nhận /experiences/start
+    m_pid = re.search(r'placeId=(\d+)', launch_uri, re.I)
+    if m_pid and "linkCode=" not in launch_uri and "privateServerLinkCode=" not in launch_uri:
+        alt_uri = f"roblox://placeId={m_pid.group(1)}"
+        safe_root(
+            f"su -c 'am start -n {pkg}/com.roblox.client.ActivityProtocolLaunch -a android.intent.action.VIEW -d \"{alt_uri}\" -f 0x10000000 2>/dev/null || "
+            f"am start -a android.intent.action.VIEW -d \"{alt_uri}\" -p {pkg} -f 0x10000000 2>/dev/null'"
+        )
+        return True
+    return False
+
+def boot_pkg_with_verify(pkg, max_retries=3, state=None):
+    """Boot pkg mượt mà, chờ Splash/Executor nạp đủ lâu rồi bắn deeplink 2 nhịp chống kẹt ngoài sảnh."""
     for attempt in range(1, max_retries + 1):
         # A) Dọn process cũ hoàn toàn
         safe_root(f"su -c 'am force-stop {pkg}'")
+        _invalidate_proc_cache()
+        if state is not None:
+            now_b = time.time()
+            state['rejoin_time'] = now_b
+            state['warmup_until'] = now_b + 65
+            state['deeplink_retries'] = 0
         time.sleep(1.5)
 
-        # B) Giai đoạn 1: Mở ActivitySplash để Delta Executor khởi tạo hook và Window ổn định (chống văng do noHistory của ActivityProtocolLaunch)
+        # B) Giai đoạn 1: Mở ActivitySplash để Delta Executor khởi tạo hook & Window ổn định
         safe_root(
             f"su -c 'am start -n {pkg}/com.roblox.client.startup.ActivitySplash -f 0x10000000 2>/dev/null || "
             f"am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p {pkg} -f 0x10000000 2>/dev/null || "
             f"monkey -p {pkg} -c android.intent.category.LAUNCHER 1 2>/dev/null'"
         )
-        time.sleep(3)
 
-        # Giai đoạn 2: Bắn deeplink vào game khi app đã có Task ổn định
+        # Chờ tiến trình xuất hiện + ổn định 6s để Roblox qua màn Splash vào sảnh (tránh bị nuốt deeplink ở giây thứ 3)
+        started = False
+        for _ in range(4):
+            time.sleep(1.5)
+            if is_app_running(pkg, fresh=True):
+                started = True
+                break
+        if not started:
+            if attempt < max_retries:
+                time.sleep(2)
+            continue
+        time.sleep(5)
+
+        # C) Giai đoạn 2: Bắn deeplink vào game (Nhịp 1)
         launch_uri = build_roblox_launch_uri(pkg)
         if launch_uri:
-            cmd_view = f"su -c 'am start -a android.intent.action.VIEW -d \"{launch_uri}\" -p {pkg} -f 0x10000000 2>/dev/null'"
-            safe_root(cmd_view)
+            send_roblox_deeplink(pkg, launch_uri)
+            time.sleep(6)
 
-        # C) Poll nhẹ nhàng: 8 lần * 2.5s = 20s
-        for _ in range(8):
-            time.sleep(2.5)
-            if is_app_running(pkg, fresh=True):
-                return True
+            # Nếu app vẫn đang mở (không crash) -> kiểm tra nếu chưa thấy heartbeat mới thì đẩy nhịp 2 chống kẹt sảnh
+            if not is_app_running(pkg, fresh=True):
+                if attempt < max_retries:
+                    time.sleep(2)
+                continue
+
+            has_fresh_hb = False
+            try:
+                _invalidate_hb_scan_cache()
+                rejoin_t = state.get('rejoin_time', 0) if state else (time.time() - 20)
+                for fp in get_all_heartbeat_files_fast(pkg):
+                    mt = _get_file_mtime(fp)
+                    if mt >= rejoin_t - 5:
+                        has_fresh_hb = True
+                        break
+            except Exception:
+                pass
+
+            if not has_fresh_hb:
+                send_roblox_deeplink(pkg, launch_uri)
+                time.sleep(3)
+
+        if is_app_running(pkg, fresh=True):
+            return True
 
         if attempt < max_retries:
             time.sleep(2)
@@ -2011,27 +2132,26 @@ def boot_pkg_with_verify(pkg, max_retries=3):
     return False
 
 def launch_roblox_to_game(pkg):
-    """Bắn package vào game hoặc VIP Server mượt mà, chống lặp lệnh và chống văng app (Anti-Crash Two-Stage)."""
+    """Bắn package vào game hoặc VIP Server mượt mà, chống kẹt ngoài sảnh."""
     global target_place_id
     uri = build_roblox_launch_uri(pkg)
     if not uri:
         pid = target_place_id if (target_place_id and str(target_place_id).strip().isdigit()) else "4520749081"
         uri = f"roblox://experiences/start?placeId={pid}"
 
-    # Bước 1: Nếu app chưa chạy, khởi động ActivitySplash trước để Executor gắn hook an toàn
-    if not _is_pkg_active(pkg):
+    # Bước 1: Nếu app chưa chạy, khởi động ActivitySplash trước và chờ 6s cho Executor gắn hook + vào sảnh
+    if not is_app_running(pkg, fresh=True):
         safe_root(
             f"su -c 'am start -n {pkg}/com.roblox.client.startup.ActivitySplash -f 0x10000000 2>/dev/null || "
             f"am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p {pkg} -f 0x10000000 2>/dev/null || "
             f"monkey -p {pkg} -c android.intent.category.LAUNCHER 1 2>/dev/null'"
         )
-        time.sleep(3)
+        time.sleep(6)
 
-    # Bước 2: Bắn deeplink với cờ chuẩn FLAG_ACTIVITY_NEW_TASK (0x10000000)
-    cmd = f"su -c 'am start -a android.intent.action.VIEW -d \"{uri}\" -p {pkg} -f 0x10000000 2>/dev/null'"
-    safe_root(cmd)
+    # Bước 2: Bắn deeplink vào game qua ActivityProtocolLaunch
+    send_roblox_deeplink(pkg, uri)
 
-    # Chờ app khởi tạo (poll tối đa 10s, kiểm tra mỗi 2s - không spam monkey đè lên)
+    # Chờ app khởi tạo (poll tối đa 10s)
     for _ in range(5):
         time.sleep(2)
         if is_app_running(pkg, fresh=True):
@@ -2043,7 +2163,7 @@ def _boot_worker(pkg, states):
     """Background thread: boot pkg không block monitor thread."""
     boot_acquired = global_restart_semaphore.acquire(timeout=60)
     try:
-        boot_pkg_with_verify(pkg)
+        boot_pkg_with_verify(pkg, state=states.get(pkg))
     except Exception:
         pass
     finally:
@@ -2064,22 +2184,27 @@ def force_restart_app(pkg, states, current_time, reason, color):
     # ── B1: Kill ngay (ngược lại với semaphore → không block pkg khác) ───
     _kill_pkg(pkg)
 
-    # ── Dọn sạch file heartbeat cũ + cache RAM để tránh nhận nhầm session cũ ──
+    # ── Dọn file heartbeat cũ của RIÊNG pkg này (không dùng * trong /sdcard/Delta làm mất heartbeat tab khác!) ──
     bound_name = states[pkg].get('bound_name')
-    safe_root(
-        f"su -c 'rm -f "
-        f"/sdcard/Android/media/{pkg}/workspace/*_checkhudyhub.json "
-        f"/sdcard/Android/data/{pkg}/workspace/*_checkhudyhub.json "
-        f"/sdcard/Android/media/{pkg}/*_checkhudyhub.json "
-        f"/sdcard/Android/data/{pkg}/*_checkhudyhub.json "
-        f"/sdcard/Delta/workspace/*_checkhudyhub.json "
-        f"/storage/emulated/0/Delta/workspace/*_checkhudyhub.json "
-        f"/sdcard/Delta/*_checkhudyhub.json "
-        f"/storage/emulated/0/Delta/*_checkhudyhub.json "
-        f"/sdcard/DeltaQT/workspace/*_checkhudyhub.json "
-        f"/storage/emulated/0/DeltaQT/workspace/*_checkhudyhub.json "
-        f"2>/dev/null'"
-    )
+    rm_targets = [
+        f"/sdcard/Android/media/{pkg}/workspace/*_checkhudyhub.json",
+        f"/sdcard/Android/data/{pkg}/workspace/*_checkhudyhub.json",
+        f"/sdcard/Android/media/{pkg}/*_checkhudyhub.json",
+        f"/sdcard/Android/data/{pkg}/*_checkhudyhub.json",
+        f"/data/media/0/Android/media/{pkg}/workspace/*_checkhudyhub.json",
+        f"/data/media/0/Android/data/{pkg}/workspace/*_checkhudyhub.json",
+    ]
+    if bound_name:
+        safe_bn = re.sub(r'[^a-zA-Z0-9_]', '', str(bound_name))
+        if safe_bn:
+            rm_targets.extend([
+                f"/sdcard/Delta/workspace/*{safe_bn}_checkhudyhub.json",
+                f"/sdcard/Delta/*{safe_bn}_checkhudyhub.json",
+                f"/sdcard/DeltaQT/workspace/*{safe_bn}_checkhudyhub.json",
+                f"/sdcard/DeltaQT/*{safe_bn}_checkhudyhub.json",
+            ])
+    safe_root("su -c 'rm -f " + " ".join(rm_targets) + " 2>/dev/null; true'")
+    _invalidate_hb_scan_cache()
     json_path_cache.pop(pkg, None)
     heartbeat_last_check.pop(pkg, None)
     if bound_name:
@@ -2091,11 +2216,12 @@ def force_restart_app(pkg, states, current_time, reason, color):
 
     # ── Reset state ──────────────────────────────────────────
     states[pkg]['rejoin_time'] = current_time
-    states[pkg]['warmup_until'] = current_time + 60
+    states[pkg]['warmup_until'] = current_time + 65
     states[pkg]['bound_name'] = None
     states[pkg]['display_name'] = 'Chờ Auto-Bind...'
     states[pkg]['heartbeat_misses'] = 0
     states[pkg]['in_game'] = False
+    states[pkg]['deeplink_retries'] = 0
     states[pkg]['last_mandatory_cookie_check'] = current_time
     states[pkg]['last_screen_security_check'] = current_time
 
@@ -4772,11 +4898,24 @@ def monitor_package(pkg, states, last_ok_ping, stop_event):
             if bound:
                 hb = get_heartbeat(bound, pkg)
                 rejoin_t = state.get('rejoin_time', 0)
-                if hb != -1 and (hb >= rejoin_t - 5) and (current_time - hb <= 120):
+                if hb != -1 and (hb >= rejoin_t - 15) and (current_time - hb <= 120):
                     state['in_game'] = True
+                    state['deeplink_retries'] = 0
                     # Nếu đã in_game thì hoàn tất warmup ngay
                     if current_time < state.get('warmup_until', 0):
                         state['warmup_until'] = 0
+
+            # === CHỐNG KẸT NGOÀI SẢNH: NẾU APP ĐÃ MỞ >= 30s / 65s MÀ CHƯA IN_GAME -> ĐẨY LẠI DEEPLINK (KHÔNG KILL APP) ===
+            if not state.get('in_game') and is_app_running(pkg):
+                dl_retries = state.get('deeplink_retries', 0)
+                if (dl_retries == 0 and uptime_seconds >= 30) or (dl_retries == 1 and uptime_seconds >= 65):
+                    launch_uri = build_roblox_launch_uri(pkg)
+                    if launch_uri:
+                        state['deeplink_retries'] = dl_retries + 1
+                        state['text'] = f"Đẩy Vào Game (#{dl_retries + 1})..."
+                        state['color'] = C
+                        add_log(f"[{pkg[-12:]}] {C}[REJOIN-LOBBY] App đang ở ngoài sảnh ({int(uptime_seconds)}s) -> bắn lại deeplink (lần {dl_retries + 1}/2)...{RESET}")
+                        send_roblox_deeplink(pkg, launch_uri)
 
             # === WARMUP (BẢO VỆ GIAI ĐOẠN KHỞI TẠO LOAD GAME BAN ĐẦU - TUYỆT ĐỐI KHÔNG CAN THIỆP/KILL APP) ===
             if current_time < state.get('warmup_until', 0):
@@ -4931,7 +5070,7 @@ def monitor_package(pkg, states, last_ok_ping, stop_event):
 
             last_ping = get_heartbeat(bound, pkg)
             rejoin_t = state.get('rejoin_time', 0)
-            if last_ping != -1 and last_ping < rejoin_t - 5:
+            if last_ping != -1 and last_ping < rejoin_t - 15:
                 last_ping = -1
             if last_ping == -1:
                 state['heartbeat_misses'] = state.get('heartbeat_misses', 0) + 1
