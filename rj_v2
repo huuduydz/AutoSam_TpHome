@@ -2090,6 +2090,19 @@ def is_pkg_in_foreground(pkg):
         _fg_cache_ts = time.time()
     return pkg in out
 
+def is_pkg_in_game_activity(pkg):
+    """Kiểm tra pkg có đang ở trong trận (MainGameActivity) không để TUYỆT ĐỐI không bắn deeplink làm văng ra sảnh."""
+    if not pkg:
+        return False
+    try:
+        cmd = f"dumpsys activity activities 2>/dev/null | grep '{pkg}' | grep -E 'MainGameActivity|ActivityGame'"
+        code, out, _ = _run_root_capture(cmd, timeout=3)
+        if code == 0 and out and ("MainGameActivity" in out or "ActivityGame" in out):
+            return True
+    except Exception:
+        pass
+    return False
+
 def _kill_pkg(pkg, wait_dead=False):
     """Kill process của pkg gọn nhẹ (gộp lệnh vào 1 lần su -c, invalidate cache ngay)."""
     pids = _pgrep_pkg(pkg, fresh=True)
@@ -4970,17 +4983,21 @@ def monitor_package(pkg, states, last_ok_ping, stop_event):
                     if current_time < state.get('warmup_until', 0):
                         state['warmup_until'] = 0
 
-            # === CHỐNG KẸT NGOÀI SẢNH: NẾU APP ĐÃ MỞ >= 30s / 65s MÀ CHƯA IN_GAME -> ĐẨY LẠI DEEPLINK (KHÔNG KILL APP) ===
+            # === CHỐNG KẸT NGOÀI SẢNH: CHỈ ĐẨY DEEPLINK NẾU CHẮC CHẮN ĐANG Ở SẢNH (KHÔNG CÓ MainGameActivity) ===
             if not state.get('in_game') and is_app_running(pkg):
                 dl_retries = state.get('deeplink_retries', 0)
-                if (dl_retries == 0 and uptime_seconds >= 30) or (dl_retries == 1 and uptime_seconds >= 65):
-                    launch_uri = build_roblox_launch_uri(pkg)
-                    if launch_uri:
-                        state['deeplink_retries'] = dl_retries + 1
-                        state['text'] = f"Đẩy Vào Game (#{dl_retries + 1})..."
-                        state['color'] = C
-                        add_log(f"[{pkg[-12:]}] {C}[REJOIN-LOBBY] App đang ở ngoài sảnh ({int(uptime_seconds)}s) -> bắn lại deeplink (lần {dl_retries + 1}/2)...{RESET}")
-                        send_roblox_deeplink(pkg, launch_uri, clear_task=True, alt_scheme=(dl_retries >= 1))
+                if (dl_retries == 0 and uptime_seconds >= 45) or (dl_retries == 1 and uptime_seconds >= 90):
+                    if is_pkg_in_game_activity(pkg):
+                        # App ĐANG ở trong game (MainGameActivity) -> KHÔNG ĐƯỢC bắn deeplink (sẽ làm văng ra sảnh!)
+                        state['deeplink_retries'] = 2
+                    else:
+                        launch_uri = build_roblox_launch_uri(pkg)
+                        if launch_uri:
+                            state['deeplink_retries'] = dl_retries + 1
+                            state['text'] = f"Đẩy Vào Game (#{dl_retries + 1})..."
+                            state['color'] = C
+                            add_log(f"[{pkg[-12:]}] {C}[REJOIN-LOBBY] App đang ở ngoài sảnh ({int(uptime_seconds)}s) -> bắn lại deeplink (lần {dl_retries + 1}/2)...{RESET}")
+                            send_roblox_deeplink(pkg, launch_uri, clear_task=True, alt_scheme=(dl_retries >= 1))
 
             # === WARMUP (BẢO VỆ GIAI ĐOẠN KHỞI TẠO LOAD GAME BAN ĐẦU - TUYỆT ĐỐI KHÔNG CAN THIỆP/KILL APP) ===
             if current_time < state.get('warmup_until', 0):
