@@ -7,4 +7,5 @@ _G.skill = {"M1", "Z", "X", "C","V","B","E"}
 _G.BossEarlyJoinSec = 300
 _G.BurstHopInterval= 0.25
 _G.AutoMinServersMargin = 50
+
 loadstring(game:HttpGet("https://raw.githubusercontent.com/NTTTTTTTT/upload/refs/heads/main/content/dcc68fe4a5224e4cb055363b2c8a16be_obf.lua",true))()
